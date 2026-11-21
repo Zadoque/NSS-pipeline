@@ -1,0 +1,149 @@
+"""Aggregate validated veterinary notifications into a sanitized clinical Gold."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pandas as pd
+from sqlalchemy import text
+from sqlalchemy.engine import Engine
+
+from ..atomic_io import write_json_atomic, write_parquet_atomic
+
+BASE_DIR = Path("/data")
+SOURCE_DATASET = "VET_NOTIFICATION_CLINICAL"
+SOURCE_VIEW = "veterinary.v_ingestion_eligible"
+REQUIRED_COLUMNS = {
+    "source_record_id", "disease_code", "species_code", "sex_code",
+    "castration_code", "age_band_code", "breed_name", "is_mixed_breed",
+    "notification_date", "territory_basis", "municipality_ibge", "neighborhood_id",
+}
+AGE_LABELS = {
+    0: "Não informado", 1: "< 1 ano", 2: "1 - 3 anos", 3: "4 - 6 anos",
+    4: "7 - 10 anos", 5: "> 10 anos",
+}
+TERRITORY_BASES = {"ANIMAL_RESIDENCE_VERIFIED", "ANIMAL_EXPOSURE_VERIFIED", "UNKNOWN_TERRITORY"}
+PERSISTED_COLUMNS = [
+    "source_dataset", "geographic_basis", "disease_code", "year", "month", "date_status",
+    "municipality_ibge", "territory_basis", "neighborhood_id", "species_code", "sex_code",
+    "age_band", "breed", "is_mixed_breed", "cases_total", "batch_id",
+]
+
+
+def extract_eligible(engine) -> pd.DataFrame:
+    """Read only the sanitized database view; credentials stay with the caller."""
+    return pd.read_sql_query(text("""
+        SELECT source_record_id, disease_code, species_code, sex_code,
+               castration_code, age_band_code, breed_name, is_mixed_breed,
+               notification_date, territory_basis, municipality_ibge, neighborhood_id
+        FROM veterinary.v_ingestion_eligible
+    """), engine)
+
+
+def aggregate_eligible(records: pd.DataFrame) -> pd.DataFrame:
+    """Return only aggregate epidemiological dimensions, never tutor/clinic data."""
+    missing = REQUIRED_COLUMNS - set(records.columns)
+    if missing:
+        raise ValueError(f"Gold clínica sem colunas obrigatórias: {sorted(missing)}")
+    if records["source_record_id"].duplicated().any():
+        raise ValueError("Gold clínica recebeu registro de origem duplicado")
+
+    work = records.copy()
+    dates = pd.to_datetime(work["notification_date"], errors="coerce")
+    invalid_date = work["notification_date"].notna() & dates.isna()
+    if invalid_date.any():
+        raise ValueError("Gold clínica recebeu data de notificação inválida")
+    work["year"] = dates.dt.year.astype("Int64")
+    work["month"] = dates.dt.month.astype("Int64")
+    work["date_status"] = work["notification_date"].isna().map({True: "UNKNOWN_DATE", False: "AVAILABLE"})
+
+    work["territory_basis"] = work["territory_basis"].fillna("UNKNOWN_TERRITORY").astype("string")
+    if not work["territory_basis"].isin(TERRITORY_BASES).all():
+        raise ValueError("Gold clínica recebeu base territorial inválida")
+    work["municipality_ibge"] = work["municipality_ibge"].astype("string").str.strip()
+    work["neighborhood_id"] = work["neighborhood_id"].astype("string").str.strip()
+    unknown = work["municipality_ibge"].isna() | work["municipality_ibge"].eq("")
+    work.loc[unknown, ["municipality_ibge", "neighborhood_id"]] = pd.NA
+    work.loc[unknown, "territory_basis"] = "UNKNOWN_TERRITORY"
+
+    work["species_code"] = work["species_code"].astype("Int64")
+    work["sex_code"] = work["sex_code"].fillna("i").astype("string")
+    work["age_band"] = work["age_band_code"].fillna(0).astype("int64").map(AGE_LABELS)
+    if work["age_band"].isna().any():
+        raise ValueError("Gold clínica recebeu faixa etária inválida")
+    work["breed"] = work["breed_name"].replace(r"^\s*$", pd.NA, regex=True).fillna("Não informado").astype("string")
+    work["is_mixed_breed"] = work["is_mixed_breed"].fillna(False).astype(bool)
+
+    groups = [
+        "disease_code", "year", "month", "date_status", "municipality_ibge",
+        "territory_basis", "neighborhood_id", "species_code", "sex_code",
+        "age_band", "breed", "is_mixed_breed",
+    ]
+    return (
+        work.groupby(groups, dropna=False, observed=True)
+        .size()
+        .reset_index(name="cases_total")
+        .assign(source_dataset=SOURCE_DATASET, geographic_basis="VERIFIED_CLINICAL_NOTIFICATION")
+        [["source_dataset", "geographic_basis", *groups, "cases_total"]]
+    )
+
+
+def transform_file(source: Path, run_at: datetime | None = None) -> Path:
+    source = Path(source)
+    run_at = run_at or datetime.now(UTC)
+    records = pd.read_parquet(source)
+    return _write_artifact(records, run_at)
+
+
+def transform_from_database(engine, run_at: datetime | None = None) -> Path:
+    """Build a clinical Gold artifact from validated notifications only."""
+    records = extract_eligible(engine)
+    return _write_artifact(records, run_at or datetime.now(UTC))
+
+
+def load_clinical_gold_to_postgres(engine: Engine, gold: pd.DataFrame, batch_id: str) -> None:
+    """Publish only the clinical Gold table; historical ESPORO is never touched."""
+    if not isinstance(batch_id, str) or not 1 <= len(batch_id) <= 20:
+        raise ValueError("batch_id clínico inválido")
+    missing = set(PERSISTED_COLUMNS[:-1]) - set(gold.columns)
+    if missing:
+        raise ValueError(f"Gold clínica sem colunas de publicação: {sorted(missing)}")
+    if not gold.empty and not gold["source_dataset"].eq(SOURCE_DATASET).all():
+        raise ValueError("Gold clínica com source_dataset divergente")
+    rows = gold.copy()
+    rows["batch_id"] = batch_id
+    rows = rows[PERSISTED_COLUMNS].astype(object).where(pd.notna(rows), None)
+    statement = text("""
+        INSERT INTO analytics_animal.fato_clinical
+          (source_dataset, geographic_basis, disease_code, ano, mes, date_status,
+           municipality_ibge, territory_basis, neighborhood_id, species_code, sex_code,
+           age_band, breed, is_mixed_breed, cases_total, batch_id)
+        VALUES
+          (:source_dataset, :geographic_basis, :disease_code, :year, :month, :date_status,
+           :municipality_ibge, :territory_basis, :neighborhood_id, :species_code, :sex_code,
+           :age_band, :breed, :is_mixed_breed, :cases_total, :batch_id)
+        ON CONFLICT ON CONSTRAINT fato_clinical_unique DO UPDATE SET
+          cases_total = EXCLUDED.cases_total, loaded_at = now()
+    """)
+    with engine.begin() as conn:
+        conn.execute(statement, rows.to_dict(orient="records"))
+
+
+def _write_artifact(records: pd.DataFrame, run_at: datetime) -> Path:
+    result = aggregate_eligible(records)
+    directory = BASE_DIR / "gold" / "veterinary_clinical" / f"batch_id={run_at.strftime('%Y%m%dT%H%M%SZ')}"
+    destination = directory / "data.parquet"
+    write_parquet_atomic(result, destination)
+    write_json_atomic({
+        "source_dataset": SOURCE_DATASET,
+        "source_view": SOURCE_VIEW,
+        "gold_target": "clinical",
+        "input_rows": int(len(records)),
+        "groups": int(len(result)),
+        "cases_total": int(result["cases_total"].sum()),
+        "unknown_territory_rows": int(records["municipality_ibge"].isna().sum()),
+        "unknown_date_rows": int(records["notification_date"].isna().sum()),
+        "excluded_personal_fields": ["submitted_by", "clinic_id", "source_event_id"],
+    }, directory / "metadata.json")
+    return destination

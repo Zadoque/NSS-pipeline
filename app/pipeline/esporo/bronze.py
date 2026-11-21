@@ -29,8 +29,18 @@ def write_bronze_esporo(df, year):
 
 def injestion_esporo(path) -> Path:
     try:
-        df = pd.read_csv(path)
-        parquet = write_bronze_esporo(df, 2026)
+        path = Path(path)
+        if path.suffix.lower() in {".xlsx", ".xls"}:
+            df = pd.read_excel(path)
+        else:
+            df = pd.read_csv(path)
+        # Excel columns can mix numeric and textual values; normalize only
+        # object columns so Parquet remains deterministic without changing
+        # dates or numeric measures.
+        for column in df.select_dtypes(include=["object"]).columns:
+            df[column] = df[column].astype("string")
+        year = pd.to_datetime(df.get("Data da Notificação"), errors="coerce").dt.year.dropna().min()
+        parquet = write_bronze_esporo(df, int(year) if pd.notna(year) else 2026)
         return parquet
     except Exception as e:
         raise e
@@ -43,4 +53,3 @@ def main() -> None:
  
 if __name__ == "__main__":
     main()
-    

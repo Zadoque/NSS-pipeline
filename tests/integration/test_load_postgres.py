@@ -14,12 +14,14 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.engine import make_url
 
 from app.pipeline import load as load_module
+from app.pipeline.publication import publish as publish_module
 from app.pipeline.load import load_gold_to_postgres
 from app.pipeline.sinan.columns import CANONICAL_GOLD_COLUMNS
 from app.pipeline.sinan.gold import aggregate
 from app.pipeline.sinan.silver import transform
 from app.pipeline.reference.ibge.catalog import InMemoryMunicipalityCatalog
 from app.pipeline.reference.ibge.models import CatalogMetadata, Municipality
+from app.pipeline.veterinary.clinical_gold import aggregate_eligible, load_clinical_gold_to_postgres
 
 pytestmark = pytest.mark.integration
 
@@ -41,7 +43,7 @@ def postgres_engine():
             version = conn.execute(text(
                 "SELECT version FROM nss_schema.version WHERE component = 'analytics'"
             )).scalar_one()
-        assert version == "0002", "Prepare o PostgreSQL de teste com a imagem NSS-database"
+        assert version == "0003", "Prepare o PostgreSQL de teste com a imagem NSS-database"
         yield engine
     finally:
         engine.dispose()
@@ -60,6 +62,7 @@ def _limpar_fato_entre_testes(postgres_engine):
             "analytics.pipeline_current_publication",
             "analytics.pipeline_metadata_current",
             "analytics.pipeline_metadata_history",
+            "analytics_animal.fato_clinical",
         ):
             conn.execute(text(f"DELETE FROM {table}"))
 
@@ -606,13 +609,13 @@ def test_publicacao_mantem_snapshot_anterior_visivel_e_bloqueia_recorte(postgres
     _publish(postgres_engine, _gold_exemplo())
     inserted = Event()
     release = Event()
-    original_insert = load_module.insert_fato_casos
+    original_insert = publish_module.insert_fato_casos
     def pause(conn, facts):
         original_insert(conn, facts)
         inserted.set()
         if not release.wait(10):
             raise RuntimeError("timeout do teste")
-    monkeypatch.setattr(load_module, "insert_fato_casos", pause)
+    monkeypatch.setattr(publish_module, "insert_fato_casos", pause)
     with ThreadPoolExecutor(max_workers=1) as pool:
         future = pool.submit(_publish, postgres_engine, _gold_exemplo(10), batch_id="b2")
         try:
@@ -625,3 +628,49 @@ def test_publicacao_mantem_snapshot_anterior_visivel_e_bloqueia_recorte(postgres
         future.result(timeout=10)
     with postgres_engine.connect() as conn:
         assert conn.execute(text("SELECT cases_total FROM analytics.fato_casos")).scalar_one() == 10
+
+
+def test_publicacoes_concorrentes_do_mesmo_recorte_preservam_um_snapshot_atual(postgres_engine):
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [
+            pool.submit(_publish, postgres_engine, _gold_exemplo(5), batch_id="concurrent-a"),
+            pool.submit(_publish, postgres_engine, _gold_exemplo(10), batch_id="concurrent-b"),
+        ]
+        for future in futures:
+            future.result(timeout=30)
+
+    with postgres_engine.connect() as conn:
+        fact = conn.execute(text(
+            "SELECT count(*), sum(cases_total) FROM analytics.fato_casos "
+            "WHERE disease_codigo='DENG' AND ano=2026 AND cd_mun='3301009'"
+        )).one()
+        current = conn.execute(text(
+            "SELECT count(*) FROM analytics.pipeline_current_publication "
+            "WHERE disease_codigo='DENG' AND ano=2026 AND cd_mun='3301009'"
+        )).scalar_one()
+        history = conn.execute(text(
+            "SELECT count(*) FROM analytics.pipeline_publications "
+            "WHERE disease_codigo='DENG' AND ano=2026 AND cd_mun='3301009'"
+        )).scalar_one()
+
+    assert fact.count == 1
+    assert fact.sum in (5, 10)
+    assert current == 1
+    assert history == 2
+
+
+def test_gold_clinica_publica_em_tabela_independente_e_idempotente(postgres_engine):
+    records = pd.DataFrame([
+        {"source_record_id": "clinical-a", "disease_code": "ESPORO", "species_code": 1, "sex_code": "F", "castration_code": 1, "age_band_code": 0, "breed_name": "SRD", "is_mixed_breed": True, "notification_date": datetime(2026, 1, 10).date(), "territory_basis": "ANIMAL_RESIDENCE_VERIFIED", "municipality_ibge": "3301009", "neighborhood_id": "N-1"},
+        {"source_record_id": "clinical-b", "disease_code": "ESPORO", "species_code": 1, "sex_code": "F", "castration_code": 1, "age_band_code": 0, "breed_name": "SRD", "is_mixed_breed": True, "notification_date": None, "territory_basis": "UNKNOWN_TERRITORY", "municipality_ibge": None, "neighborhood_id": None},
+    ])
+    gold = aggregate_eligible(records)
+    _publish(postgres_engine, _gold_exemplo(7), disease_codigo="DENG", batch_id="hist-b1")
+    load_clinical_gold_to_postgres(postgres_engine, gold, "clinical-b1")
+    load_clinical_gold_to_postgres(postgres_engine, gold, "clinical-b1")
+
+    with postgres_engine.connect() as conn:
+        clinical = conn.execute(text("SELECT count(*), sum(cases_total) FROM analytics_animal.fato_clinical WHERE batch_id='clinical-b1' AND source_dataset='VET_NOTIFICATION_CLINICAL'")).one()
+        historical = conn.execute(text("SELECT count(*) FROM analytics.fato_casos WHERE batch_id='hist-b1'" )).scalar_one()
+    assert tuple(clinical) == (2, 2)
+    assert historical == 1

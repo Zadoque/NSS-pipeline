@@ -245,11 +245,14 @@ def test_esporo_run_passes_same_run_timestamp_to_silver(mocker, tmp_path):
     silver = tmp_path / "silver.parquet"
     mocker.patch.object(esporo_run, "injestion_esporo", return_value=bronze)
     transform = mocker.patch.object(esporo_run, "transform_file", return_value=silver)
+    gold = mocker.patch.object(esporo_run, "transform_gold_file", return_value=tmp_path / "gold.parquet")
 
     esporo_run.run(tmp_path / "source.csv")
 
     assert transform.call_args.args == (bronze,)
     assert transform.call_args.kwargs["run_at"].tzinfo is UTC
+    assert gold.call_args.args == (silver,)
+    assert gold.call_args.kwargs["run_at"].tzinfo is UTC
 
 
 def test_write_bronze_esporo_writes_rows_and_columns(tmp_path, monkeypatch):

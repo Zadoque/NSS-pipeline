@@ -10,10 +10,14 @@ BASE_DIR = Path("/data")
 
 SELECTED_COLUMNS = [
     "Data da Notificação",
+    "Municípío de Notificação",
+    "CNES (Secretaria Municipal de Saúde do Município Notificador)",
     "Espécie do animal",
     "Sexo do animal",
     "Idade do Animal",
     "Castrado",
+    "Raça",
+    "Raça [Outros]",
     "Nome do animal:",
 ]
 
@@ -61,6 +65,12 @@ def transform(source: Path) -> pd.DataFrame:
     df = pd.read_parquet(source)
     df = df[SELECTED_COLUMNS]
     df = tratamento_nome(df)
+    df["data_notificacao"] = pd.to_datetime(df["Data da Notificação"], errors="coerce")
+    df["municipio_notificacao_original"] = df["Municípío de Notificação"].astype("string")
+    df["cnes_original"] = df["CNES (Secretaria Municipal de Saúde do Município Notificador)"].astype("string")
+    df["cnes"] = df["cnes_original"].str.extract(r"^(\d{7})$", expand=False).astype("string")
+    df["raca_original"] = df["Raça"].astype("string")
+    df["raca_outros_original"] = df["Raça [Outros]"].astype("string")
     
     df[["Sexo do animal", 
     "Idade do Animal", "Castrado"]] = df[[ "Sexo do animal", 
