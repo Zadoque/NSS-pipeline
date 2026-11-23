@@ -137,3 +137,15 @@ def test_enrich_cnes_territories_falls_back_to_cnes_neighborhood_name(tmp_path):
 
     assert result.loc[0, "notification_neighborhood_id"] == "CNES_BAIRRO:3106200:Tijuca"
     assert result.loc[0, "notification_territory_status"] == NEIGHBORHOOD_NAME_ONLY
+
+
+def test_enrich_cnes_territories_accepts_missing_pandas_neighborhood(tmp_path):
+    assets = tmp_path / "3106200"
+    assets.mkdir()
+    for filename in ("districts.geojson", "neighborhoods.geojson"):
+        (assets / filename).write_text(json.dumps(_geojson([])), encoding="utf-8")
+
+    result = enrich_cnes_territories(pd.DataFrame({"bairro_cnes": [pd.NA]}), assets)
+
+    assert result.loc[0, "notification_neighborhood_id"] is None
+    assert result.loc[0, "notification_territory_status"] == UNMAPPED

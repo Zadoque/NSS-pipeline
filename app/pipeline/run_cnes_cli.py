@@ -16,7 +16,6 @@ def main() -> None:
     scope.add_argument("--ufs")
     scope.add_argument("--all-brazil", action="store_true")
     parser.add_argument("--page-size", type=int, default=service.DEFAULT_CNES_PAGE_SIZE)
-    parser.add_argument("--request-timeout", type=float, default=service.DEFAULT_CNES_REQUEST_TIMEOUT)
     parser.add_argument("--checkpoint", type=Path)
     parser.add_argument("--continue-on-error", action="store_true")
     parser.add_argument("--workers", type=int, default=1)
@@ -41,7 +40,7 @@ def main() -> None:
             geographic_scope = service.select_scope(catalog, **options)
         run_kwargs = dict(
             catalog=catalog, geographic_scope=geographic_scope,
-            page_size=args.page_size, request_timeout=args.request_timeout,
+            page_size=args.page_size,
             continue_on_error=args.continue_on_error, workers=args.workers,
         )
         if args.geocoder_url:

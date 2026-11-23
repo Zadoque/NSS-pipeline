@@ -10,3 +10,14 @@
 ## Pipeline
 
 Consuma o schema do NSS-database. Preserve a transação entre fatos, publicações, revisão e lote vigente. Verifique a reconciliação Bronze, Silver, Gold e PostgreSQL. Execute a carga nacional por agravo e meça memória, swap e tempo por etapa. Use pytest e mutmut dirigido quando aplicáveis.
+
+## Ferramentas no NixOS
+
+Procure primeiro um `flake.nix` aplicável. Se o pacote de verificação não estiver declarado, use `nix-shell -p <pacote> --run '<comando>'` ou `nix shell nixpkgs#<pacote> --command <comando>` em vez de instalar globalmente; registre comando e versão e não altere o host ativo.
+
+## Escopo aprovado desta fase
+
+- Todos os testes de integração do pipeline usam o stack descartável `nss-v1`; para smoke tests, pode ser usado um recorte pequeno como Raiva e um ano com poucos casos.
+- É permitido recriar os dados/volumes do `nss-v1` e aplicar o schema atual. Compatibilidade com cada commit anterior e migrations de upgrade não são critérios desta fase: não há primeira versão publicada com backend.
+- O aceite é o snapshot atual funcionar de forma coerente e segura, sem relaxar as validações epidemiológicas e de integridade do pipeline.
+- DT-10, DT-11 e DT-13 ficam por último.

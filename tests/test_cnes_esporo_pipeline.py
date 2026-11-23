@@ -133,11 +133,6 @@ def test_fetch_estabelecimentos_rejeita_geocodigo_unicode_sem_catalogo():
         cnes_bronze.fetch_estabelecimentos("３３０１００９")
 
 
-def test_fetch_estabelecimentos_rejeita_timeout_invalido():
-    with pytest.raises(ValueError, match="timeout CNES"):
-        cnes_bronze.fetch_estabelecimentos("3301009", timeout=0)
-
-
 def test_transform_cnes_file_publishes_metadata(tmp_path, monkeypatch):
     source = tmp_path / "bronze.parquet"
     pd.DataFrame({"codigo_cnes": [12], "codigo_municipio": [3301009]}).to_parquet(
@@ -155,63 +150,91 @@ def test_transform_cnes_file_publishes_metadata(tmp_path, monkeypatch):
     assert metadata["dropped_rows"] == 0
 
 
-def test_fetch_estabelecimentos_usa_cnes_nacional_pysus_e_normaliza_zero(
-    mocker, tmp_path, monkeypatch
-):
+def _cnes_archive(tmp_path, payload: str):
+    archive = tmp_path / "cnes-estabelecimentos.zip"
+    with ZipFile(archive, "w") as bundle:
+        bundle.writestr("cnes_estabelecimentos_cadastrados_set_2026.csv", payload.encode("latin1"))
+    return archive
+
+
+def test_fetch_estabelecimentos_usa_cnes_nacional_pysus_e_normaliza_zero(tmp_path, monkeypatch):
     monkeypatch.setattr(cnes_bronze, "BASE_DIR", tmp_path)
     monkeypatch.setattr(cnes_bronze, "_NATIONAL_CNES", None)
-    pysus = mocker.Mock()
-    pysus.saude.cnes.return_value = pd.DataFrame(
-        {
-            "CO_CNES": [729884, 6829538, 9999999],
-            "CO_IBGE": [330100, 330100, 330500],
-            "NO_FANTASIA": ["BEDALAB", "BEDALAB", "Outro"],
-            "NO_BAIRRO": ["Centro", "Pelinca", "Centro"],
-        }
+    archive = _cnes_archive(
+        tmp_path,
+        "CO_CNES;CO_IBGE;NO_FANTASIA;NO_BAIRRO\n"
+        "729884;330100;BEDALAB;Centro\n"
+        "6829538;330100;BEDALAB;Pelinca\n"
+        "9999999;330500;Outro;Centro\n",
     )
-    mocker.patch.dict("sys.modules", {"pysus": pysus})
+    monkeypatch.setattr(cnes_bronze, "_download_latest_cnes_csv", lambda: archive)
 
     result = cnes_bronze.fetch_estabelecimentos("3301009")
 
     assert result["codigo_cnes"].tolist() == ["0729884", "6829538"]
     assert result["codigo_municipio"].tolist() == ["330100", "330100"]
-    pysus.saude.cnes.assert_called_once_with(download=False)
 
 
-def test_fetch_estabelecimentos_reutiliza_snapshot_nacional(mocker, tmp_path, monkeypatch):
+def test_fetch_estabelecimentos_ignora_candidatos_externos_fora_do_pysus(tmp_path, monkeypatch):
+    monkeypatch.setattr(cnes_bronze, "BASE_DIR", tmp_path / "data")
+    monkeypatch.setattr(cnes_bronze, "_NATIONAL_CNES", None)
+    archive = _cnes_archive(
+        tmp_path,
+        "CO_CNES;CO_IBGE;NO_FANTASIA\n"
+        "729884;330100;Oficial\n",
+    )
+    repo_root = tmp_path / "repo"
+    module_path = repo_root / "app" / "pipeline" / "cnes" / "bronze.py"
+    module_path.parent.mkdir(parents=True)
+    module_path.touch()
+    candidates = repo_root / "territories" / "reference" / "cnes_google_candidates.csv"
+    candidates.parent.mkdir(parents=True)
+    candidates.write_text(
+        "codigo_cnes,codigo_municipio,nome_fantasia\n"
+        "9999999,330100,Externo\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(cnes_bronze, "__file__", str(module_path))
+    monkeypatch.setattr(cnes_bronze, "_download_latest_cnes_csv", lambda: archive)
+
+    result = cnes_bronze.fetch_estabelecimentos("3301009")
+
+    assert result["codigo_cnes"].tolist() == ["0729884"]
+
+
+def test_fetch_estabelecimentos_sanitiza_zip_pysus_invalido(tmp_path, monkeypatch):
+    monkeypatch.setattr(cnes_bronze, "BASE_DIR", tmp_path / "data")
+    monkeypatch.setattr(cnes_bronze, "_NATIONAL_CNES", None)
+    archive = tmp_path / "invalid.zip"
+    archive.write_text("invalid", encoding="utf-8")
+    monkeypatch.setattr(cnes_bronze, "_download_latest_cnes_csv", lambda: archive)
+
+    with pytest.raises(RuntimeError, match="não foi possível baixar ou ler o ZIP CNES pelo PySUS"):
+        cnes_bronze.fetch_estabelecimentos("3301009")
+
+
+def test_fetch_estabelecimentos_reutiliza_snapshot_nacional(tmp_path, monkeypatch, mocker):
     monkeypatch.setattr(cnes_bronze, "BASE_DIR", tmp_path)
     monkeypatch.setattr(cnes_bronze, "_NATIONAL_CNES", None)
-    pysus = mocker.Mock()
-    pysus.saude.cnes.return_value = pd.DataFrame(
-        {"CO_CNES": [1], "CO_IBGE": [330100]}
+    archive = _cnes_archive(
+        tmp_path, "CO_CNES;CO_IBGE\n1;330100\n",
     )
-    mocker.patch.dict("sys.modules", {"pysus": pysus})
+    download = mocker.patch.object(cnes_bronze, "_download_latest_cnes_csv", return_value=archive)
 
     cnes_bronze.fetch_estabelecimentos("3301009")
     cnes_bronze.fetch_estabelecimentos("3302403")
 
-    pysus.saude.cnes.assert_called_once()
+    download.assert_called_once()
 
 
 def test_fetch_estabelecimentos_le_csv_zip_baixado_pelo_pysus(mocker, tmp_path, monkeypatch):
     monkeypatch.setattr(cnes_bronze, "BASE_DIR", tmp_path)
     monkeypatch.setattr(cnes_bronze, "_NATIONAL_CNES", None)
-    cache = tmp_path / "pysus"
-    archive_dir = cache / "downloads" / "saude" / "cnes"
-    archive_dir.mkdir(parents=True)
-    archive = archive_dir / "CNES Estabelecimentos.csv"
-    payload = (
+    archive = _cnes_archive(tmp_path, (
         "CO_CNES;CO_IBGE;NO_FANTASIA;NO_BAIRRO\n"
         "729884;330100;BEDALAB;Centro\n"
-    ).encode("latin1")
-    with ZipFile(archive, "w") as bundle:
-        bundle.writestr("cnes_estabelecimentos.csv", payload)
-
-    pysus = mocker.Mock()
-    source = mocker.Mock()
-    source.download.return_value.paths = [archive]
-    pysus.saude.cnes.return_value = source
-    mocker.patch.dict("sys.modules", {"pysus": pysus})
+    ))
+    mocker.patch.object(cnes_bronze, "_download_latest_cnes_csv", return_value=archive)
 
     result = cnes_bronze.fetch_estabelecimentos("3301009")
 
@@ -229,15 +252,50 @@ def test_fetch_estabelecimentos_uses_validated_catalog_crosswalk(mocker, tmp_pat
     )
     monkeypatch.setattr(cnes_bronze, "BASE_DIR", tmp_path)
     monkeypatch.setattr(cnes_bronze, "_NATIONAL_CNES", None)
-    pysus = mocker.Mock()
-    pysus.saude.cnes.return_value = pd.DataFrame(
-        {"CO_CNES": [1], "CO_IBGE": [330100]}
-    )
-    mocker.patch.dict("sys.modules", {"pysus": pysus})
+    archive = _cnes_archive(tmp_path, "CO_CNES;CO_IBGE\n1;330100\n")
+    download = mocker.patch.object(cnes_bronze, "_download_latest_cnes_csv", return_value=archive)
 
     cnes_bronze.fetch_estabelecimentos("3301009", catalog=catalog)
 
-    assert pysus.saude.cnes.call_count == 1
+    download.assert_called_once()
+
+
+def test_latest_csv_resource_selects_newest_csv_only():
+    from types import SimpleNamespace
+
+    selected = cnes_bronze._latest_csv_resource([
+        SimpleNamespace(format="PDF", name="Dicionário de dados"),
+        SimpleNamespace(format="CSV", name="Estabelecimentos - 2025"),
+        SimpleNamespace(format="CSV", name="Estabelecimentos - 2026"),
+    ])
+
+    assert selected.name == "Estabelecimentos - 2026"
+
+
+def test_latest_cnes_csv_name_uses_latest_competence():
+    assert cnes_bronze._latest_csv_name([
+        "cnes_estabelecimentos_cadastrados_jan_2026.csv",
+        "cnes_estabelecimentos_cadastrados_set_2026.csv",
+        "cnes_estabelecimentos_cadastrados_dez_2025.csv",
+    ]) == "cnes_estabelecimentos_cadastrados_set_2026.csv"
+
+
+def test_fetch_estabelecimentos_normaliza_schema_cnes_2026(tmp_path, monkeypatch):
+    monkeypatch.setattr(cnes_bronze, "BASE_DIR", tmp_path)
+    monkeypatch.setattr(cnes_bronze, "_NATIONAL_CNES", None)
+    archive = _cnes_archive(
+        tmp_path,
+        "CNES;IBGE;NOME_FANTASIA;NOME_EMPRESARIAL;TIPO_UNIDADE;LATITUDE;LONGITUDE;CEP;LOGRADOURO;NUMERO\n"
+        "729884;330100;BEDALAB;BEDA LTDA;39;-21.75;-41.32;28035100;Rua do Teste;20\n",
+    )
+    monkeypatch.setattr(cnes_bronze, "_download_latest_cnes_csv", lambda: archive)
+
+    result = cnes_bronze.fetch_estabelecimentos("3301009")
+
+    assert result.iloc[0][["codigo_cnes", "codigo_municipio", "nome_fantasia", "nome_razao_social"]].to_dict() == {
+        "codigo_cnes": "0729884", "codigo_municipio": "330100",
+        "nome_fantasia": "BEDALAB", "nome_razao_social": "BEDA LTDA",
+    }
 
 
 def test_esporo_run_passes_same_run_timestamp_to_silver(mocker, tmp_path):

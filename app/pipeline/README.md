@@ -63,8 +63,8 @@ transição.
 
 ### CNES
 
-1. `run_cnes.py` percorre o escopo e consulta a API CNES.
-2. Cada resposta é preservada na Bronze por município.
+1. `run_cnes.py` percorre o escopo no cadastro nacional CNES obtido pelo PySUS.
+2. Cada recorte municipal é preservado na Bronze.
 3. `cnes.silver` valida formato, UF e município da própria unidade.
 4. DuckDB consolida o lookup em um Parquet Silver por `batch_id`.
 5. A Gold aceita somente batch `COMPLETED`, manifesto íntegro e release IBGE
@@ -199,7 +199,7 @@ Resultados vazios são bloqueados, salvo `--allow-empty` explícito.
 
 ```bash
 python -m app.pipeline.run_cnes --catalog-root data/reference/ibge \
-  --all-brazil --page-size 100 --request-timeout 60 \
+  --all-brazil --page-size 100 \
   --workers 8 --continue-on-error \
   --checkpoint data/reference/cnes-checkpoint.json
 ```
@@ -307,7 +307,7 @@ completo de fatos. Para rollback, use backup e o procedimento do runbook.
 | `sinan/silver.py` | schema, tipos, ano e deduplicação |
 | `sinan/gold.py` | escopo, agregação e join CNES |
 | `sinan/columns.py` | catálogo de colunas |
-| `cnes/bronze.py` | API CNES por município |
+| `cnes/bronze.py` | cadastro nacional CNES via PySUS |
 | `cnes/silver.py` | validação do cadastro |
 | `run.py` | orquestrador ad hoc |
 | `run_load.py` | serving/PostgreSQL |
@@ -357,7 +357,7 @@ mutmut results
 - A execução CNES é disparada pelo deployment/NixOS; este repositório fornece
   o executor, o checkpoint e os contratos, enquanto o scheduler fica no
   repositório de configuração do servidor.
-- A API CNES pode ficar indisponível; retries não substituem reprocessamento.
+- A fonte CNES publicada pelo PySUS pode ficar indisponível; reprocessamento continua necessário.
 - Gold mantém grupos distintos em memória; capacidade nacional requer ensaio.
 - O alerta de ausência detecta séries que já publicaram métrica. Detectar uma
   etapa que nunca publicou exige inventário de execuções esperadas.

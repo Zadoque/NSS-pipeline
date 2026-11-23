@@ -1,44 +1,73 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import os
 import re
-from zipfile import ZipFile
+from zipfile import BadZipFile, ZipFile
 from threading import Lock
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pandas as pd
-import requests
-from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
 
 from ..atomic_io import write_json_atomic, write_parquet_atomic
 from ..reference.ibge.models import MunicipalityCatalog, ResolutionStatus
 
-API_BASE = "https://apidadosabertos.saude.gov.br/cnes/estabelecimentos"
 BASE_DIR = Path(os.environ.get("PIPELINE_DATA_DIR", "/data"))
 _NATIONAL_CNES_LOCK = Lock()
 _NATIONAL_CNES: pd.DataFrame | None = None
+_CNES_ESTABLISHMENTS_DATASET = "cnes_estabelecimentos_cadastrados"
+_MONTHS = {"jan": 1, "fev": 2, "mar": 3, "abr": 4, "mai": 5, "jun": 6,
+           "jul": 7, "ago": 8, "set": 9, "out": 10, "nov": 11, "dez": 12}
 
 
-def _session_with_retries() -> requests.Session:
-    session = requests.Session()
-    retries = Retry(
-        total=5,
-        backoff_factor=2,
-        status_forcelist=[429, 500, 502, 503, 504],
-        connect=5,
-        allowed_methods=["GET"],
-    )
-    session.mount("https://", HTTPAdapter(max_retries=retries))
-    return session
+def _latest_csv_resource(resources):
+    candidates = []
+    for resource in resources:
+        if str(resource.format).upper() != "CSV":
+            continue
+        match = re.search(r"\b(20\d{2})\b", str(resource.name))
+        if match:
+            candidates.append((int(match.group(1)), resource))
+    if not candidates:
+        raise RuntimeError("PySUS CNES não encontrou recurso CSV de estabelecimentos")
+    return max(candidates, key=lambda item: item[0])[1]
 
 
-def session_with_retries() -> requests.Session:
-    """Cria uma sessão CNES reutilizável por uma execução do pipeline."""
-    return _session_with_retries()
+def _download_latest_cnes_csv() -> Path:
+    try:
+        from pysus import set_cache
+        from pysus.api.client import PySUS
+    except ImportError as error:
+        raise RuntimeError("PySUS é obrigatório para a carga CNES") from error
+    cache = BASE_DIR / "pysus"
+    set_cache(cache)
+
+    async def download() -> Path:
+        async with PySUS(db_path=cache / "config.db") as client:
+            saude = await client.get_saude()
+            package = await saude.fetch_dataset(_CNES_ESTABLISHMENTS_DATASET)
+            resource = _latest_csv_resource(package.resources)
+            return await saude.download_resource(
+                _CNES_ESTABLISHMENTS_DATASET,
+                resource_id=resource.id,
+                dest_dir=cache / "downloads" / "saude" / "cnes",
+            )
+
+    return asyncio.run(download())
+
+
+def _latest_csv_name(names: list[str]) -> str:
+    candidates = []
+    for name in names:
+        match = re.search(r"_(jan|fev|mar|abr|mai|jun|jul|ago|set|out|nov|dez)_(20\d{2})\.csv$", name, re.I)
+        if match:
+            candidates.append((int(match.group(2)), _MONTHS[match.group(1).lower()], name))
+    if not candidates:
+        raise RuntimeError("ZIP CNES sem CSV mensal de estabelecimentos")
+    return max(candidates)[2]
 
 
 def _normalize_code(value: object, width: int) -> str:
@@ -64,79 +93,51 @@ def _load_national_cnes() -> pd.DataFrame:
         if _NATIONAL_CNES is not None:
             return _NATIONAL_CNES
         try:
-            import pysus
-        except ImportError as error:
-            raise RuntimeError("PySUS é obrigatório para a carga CNES") from error
-        pysus.set_cache(BASE_DIR / "pysus")
-        source = pysus.saude.cnes(download=False)
-        if isinstance(source, pd.DataFrame):
-            frame = source
-        else:
-            try:
-                downloaded = source.download()
-                archive = Path(downloaded.paths[0])
-                with ZipFile(archive) as bundle:
-                    csv_name = next(
-                        name for name in bundle.namelist()
-                        if name.lower().endswith(".csv")
+            archive = _download_latest_cnes_csv()
+            with ZipFile(archive) as bundle:
+                csv_name = _latest_csv_name(bundle.namelist())
+                with bundle.open(csv_name) as csv_file:
+                    frame = pd.read_csv(
+                        csv_file, sep=";", encoding="latin1", low_memory=False
                     )
-                    with bundle.open(csv_name) as csv_file:
-                        frame = pd.read_csv(
-                            csv_file, sep=";", encoding="latin1", low_memory=False
-                        )
-            except (AttributeError, IndexError, StopIteration, OSError, ValueError, UnicodeError) as error:
-                raise RuntimeError(
-                    "não foi possível baixar ou ler o ZIP CNES pelo PySUS"
-                ) from error
+        except (BadZipFile, OSError, StopIteration, ValueError, UnicodeError) as error:
+            raise RuntimeError("não foi possível baixar ou ler o ZIP CNES pelo PySUS") from error
         if not isinstance(frame, pd.DataFrame) or frame.empty:
             raise RuntimeError("PySUS CNES retornou um cadastro nacional vazio")
-        required = {"CO_CNES", "CO_IBGE"}
+        rename = {
+            "CO_CNES": "codigo_cnes",
+            "CNES": "codigo_cnes",
+            "CO_IBGE": "codigo_municipio",
+            "IBGE": "codigo_municipio",
+            "NO_RAZAO_SOCIAL": "nome_razao_social",
+            "NOME_EMPRESARIAL": "nome_razao_social",
+            "NO_FANTASIA": "nome_fantasia",
+            "NOME_FANTASIA": "nome_fantasia",
+            "TP_UNIDADE": "codigo_tipo_unidade",
+            "TIPO_UNIDADE": "codigo_tipo_unidade",
+            "NO_BAIRRO": "bairro_estabelecimento",
+            "NU_LATITUDE": "latitude_estabelecimento_decimo_grau",
+            "LATITUDE": "latitude_estabelecimento_decimo_grau",
+            "NU_LONGITUDE": "longitude_estabelecimento_decimo_grau",
+            "LONGITUDE": "longitude_estabelecimento_decimo_grau",
+            "CO_CEP": "cep_estabelecimento",
+            "CEP": "cep_estabelecimento",
+            "NO_LOGRADOURO": "logradouro_estabelecimento",
+            "LOGRADOURO": "logradouro_estabelecimento",
+            "NU_ENDERECO": "numero_estabelecimento",
+            "NUMERO": "numero_estabelecimento",
+        }
+        frame = frame.rename(columns=rename)
+        required = {"codigo_cnes", "codigo_municipio"}
         missing = sorted(required - set(frame.columns))
         if missing:
             raise ValueError(f"cadastro CNES PySUS sem colunas obrigatórias: {missing}")
-        rename = {
-            "CO_CNES": "codigo_cnes",
-            "CO_IBGE": "codigo_municipio",
-            "NO_RAZAO_SOCIAL": "nome_razao_social",
-            "NO_FANTASIA": "nome_fantasia",
-            "TP_UNIDADE": "codigo_tipo_unidade",
-            "NO_BAIRRO": "bairro_estabelecimento",
-            "NU_LATITUDE": "latitude_estabelecimento_decimo_grau",
-            "NU_LONGITUDE": "longitude_estabelecimento_decimo_grau",
-            "CO_CEP": "cep_estabelecimento",
-            "NO_LOGRADOURO": "logradouro_estabelecimento",
-            "NU_ENDERECO": "numero_estabelecimento",
-        }
-        frame = frame.rename(columns=rename)
         frame["codigo_cnes"] = frame["codigo_cnes"].map(lambda value: _normalize_code(value, 7))
         frame["codigo_municipio"] = frame["codigo_municipio"].map(
             lambda value: _normalize_code(value, 6)
         )
-        candidate_path = Path(__file__).resolve().parents[3] / "territories" / "reference" / "cnes_google_candidates.csv"
-        if candidate_path.exists():
-            candidates = pd.read_csv(candidate_path, dtype="string")
-            required_candidates = {"codigo_cnes", "codigo_municipio", "nome_fantasia"}
-            if not required_candidates.issubset(candidates.columns):
-                raise ValueError(f"candidatos CNES externos sem colunas obrigatórias: {sorted(required_candidates - set(candidates.columns))}")
-            candidates["codigo_cnes"] = candidates["codigo_cnes"].map(lambda value: _normalize_code(value, 7))
-            candidates["codigo_municipio"] = candidates["codigo_municipio"].map(lambda value: _normalize_code(value, 6))
-            # Web evidence only fills codes absent from the official snapshot;
-            # it never overwrites an official CNES row or creates coordinates.
-            frame = pd.concat([frame, candidates], ignore_index=True, sort=False)
-            frame = frame.drop_duplicates(subset=["codigo_cnes"], keep="first")
         _NATIONAL_CNES = frame
         return frame
-
-
-def _extract_page(payload: object) -> list[dict]:
-    if not isinstance(payload, dict):
-        raise ValueError("resposta CNES inválida: o JSON deve ser um objeto")
-    records = payload.get("estabelecimentos")
-    if not isinstance(records, list):
-        raise ValueError("resposta CNES inválida: estabelecimentos deve ser uma lista")
-    if not all(isinstance(record, dict) for record in records):
-        raise ValueError("resposta CNES inválida: cada estabelecimento deve ser um objeto")
-    return records
 
 
 def fetch_estabelecimentos(
@@ -144,13 +145,9 @@ def fetch_estabelecimentos(
     limit: int = 10,
     *,
     catalog: MunicipalityCatalog | None = None,
-    session: requests.Session | None = None,
-    timeout: float = 60,
 ) -> pd.DataFrame:
     if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0:
         raise ValueError("limit CNES deve ser um inteiro maior que zero")
-    if not isinstance(timeout, (int, float)) or isinstance(timeout, bool) or timeout <= 0:
-        raise ValueError("timeout CNES deve ser maior que zero")
     if catalog is not None:
         resolved = catalog.resolve(codigo_municipio_7)
         if resolved.status is not ResolutionStatus.VALID or resolved.municipality is None:
@@ -194,5 +191,5 @@ if __name__ == "__main__":
 
     df = fetch_estabelecimentos(args.municipio)
     if df.empty:
-        raise RuntimeError("API CNES retornou um DataFrame vazio")
+        raise RuntimeError("cadastro CNES PySUS retornou um DataFrame vazio")
     print(write_bronze_cnes(df, args.municipio))

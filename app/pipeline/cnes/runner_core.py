@@ -10,8 +10,8 @@ from time import monotonic
 import pandas as pd
 import pyarrow.parquet as pq
 
-from .. import run_cnes as service
 from ..atomic_io import write_json_atomic
+from ..cnes.geocoding import Geocoder
 from .runner_metadata import publish_cnes_artifacts
 
 def execute(
@@ -20,22 +20,19 @@ def execute(
     catalog: MunicipalityCatalog | None = None,
     geographic_scope: GeographicScope | None = None,
     page_size: int = 100,
-    session=None,
-    request_timeout: float = 60.0,
     checkpoint_path: Path | None = None,
     continue_on_error: bool = False,
     workers: int = 1,
-    geocoder: service.Geocoder | None = None,
+    geocoder: Geocoder | None = None,
 ) -> Path:
+    # Import lazily: run_cnes imports this module to obtain execute().
+    from .. import run_cnes as service
+
     stage_started = monotonic()
     if not isinstance(page_size, int) or isinstance(page_size, bool) or page_size <= 0:
         raise ValueError("page_size CNES deve ser um inteiro maior que zero")
-    if not isinstance(request_timeout, (int, float)) or isinstance(request_timeout, bool) or request_timeout <= 0:
-        raise ValueError("request_timeout CNES deve ser maior que zero")
     if not isinstance(workers, int) or isinstance(workers, bool) or workers <= 0:
         raise ValueError("workers CNES deve ser um inteiro maior que zero")
-    if workers > 1 and session is not None:
-        raise ValueError("workers CNES maior que um não aceita sessão compartilhada")
     if catalog is not None and geographic_scope is not None:
         service.validate_scope_catalog(catalog, geographic_scope)
     if geographic_scope is not None:
@@ -62,7 +59,6 @@ def execute(
             "ibge_catalog_id": catalog.metadata.catalog_id if catalog else None,
             "ibge_catalog_sha256": catalog.metadata.sha256 if catalog else None,
             "cnes_page_size": page_size,
-            "cnes_request_timeout": request_timeout,
             "continue_on_error": continue_on_error,
             "cnes_workers": workers,
             "cnes_geocoder": service._geocoder_identity(geocoder),
@@ -98,15 +94,12 @@ def execute(
         prefix=f".cnes-parts-{batch_id}-",
     )
     parts_directory = Path(parts_directory_handle.name)
-    request_session = session or (service.session_with_retries() if workers == 1 else None)
-    owns_session = session is None and request_session is not None
     pending_codes = [code for code in municipios if code not in completed]
     parallel_results = (
         iter(service._parallel_fetch_batches(
             pending_codes,
             page_size=page_size,
             catalog=catalog,
-            request_timeout=request_timeout,
             workers=workers,
         ))
         if workers > 1
@@ -142,11 +135,9 @@ def execute(
                             cod_municipio,
                             limit=page_size,
                             catalog=catalog,
-                            session=request_session,
-                            timeout=request_timeout,
                         )
                 if bronze_df.empty:
-                    raise RuntimeError(f"API CNES retornou vazio para município {cod_municipio}")
+                    raise RuntimeError(f"cadastro CNES PySUS retornou vazio para município {cod_municipio}")
 
                 bronze_path = (
                     Path(checkpoint_entry["bronze_path"])
@@ -209,7 +200,6 @@ def execute(
                         "ibge_catalog_id": catalog.metadata.catalog_id if catalog else None,
                         "ibge_catalog_sha256": catalog.metadata.sha256 if catalog else None,
                         "cnes_page_size": page_size,
-                        "cnes_request_timeout": request_timeout,
                         "continue_on_error": continue_on_error,
                         "cnes_workers": workers,
                         "cnes_geocoder": service._geocoder_identity(geocoder),
@@ -219,8 +209,8 @@ def execute(
                     checkpoint_path,
                 )
     finally:
-        if owns_session and request_session is not None:
-            request_session.close()
+        if parallel_results is not None:
+            parallel_results.close()
 
     parquet = directory / "data.parquet"
     try:
@@ -231,7 +221,7 @@ def execute(
     publish_cnes_artifacts(
         directory=directory, parquet=parquet, rows=rows, run_at=run_at,
         municipios=municipios, catalog=catalog, page_size=page_size,
-        request_timeout=request_timeout, continue_on_error=continue_on_error,
+        continue_on_error=continue_on_error,
         workers=workers, geocoder_identity=service._geocoder_identity(geocoder),
         failed=failed, completed=completed, checkpoint_path=checkpoint_path,
         stage_started=stage_started, export_metrics=service.export_stage_metrics,

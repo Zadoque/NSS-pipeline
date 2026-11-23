@@ -6,7 +6,6 @@ from unittest.mock import Mock
 
 import pandas as pd
 import pytest
-import requests
 
 from app.pipeline import run_cnes as pipeline
 from app.pipeline.run_cnes import (
@@ -227,9 +226,9 @@ def test_validate_checkpoint_failed_rejeita_falha_fora_do_escopo_com_mensagem_ex
 @pytest.mark.parametrize(
     ("error", "expected"),
     [
-        (requests.exceptions.Timeout(), "NETWORK_ERROR"),
-        (requests.exceptions.ConnectionError(), "NETWORK_ERROR"),
-        (requests.exceptions.HTTPError(), "HTTP_ERROR"),
+        (TimeoutError(), "NETWORK_ERROR"),
+        (ConnectionError(), "NETWORK_ERROR"),
+        (OSError(), "NETWORK_ERROR"),
         (ValueError("schema"), "VALIDATION_ERROR"),
         (RuntimeError("API"), "API_ERROR"),
         (Exception("inesperado"), "PROCESSING_ERROR"),
@@ -262,21 +261,14 @@ def test_run_cnes_publishes_consolidated_snapshot_and_metadata(tmp_path, monkeyp
     )
 
     written: dict[str, object] = {}
-    monkeypatch.setattr(pipeline, "write_parquet_atomic", lambda df, path: written.update(parquet=(df.copy(), path)))
     monkeypatch.setattr(pipeline, "write_json_atomic", lambda data, path: written.update(metadata=(data, path)))
 
-    result = pipeline.run_cnes(
-        {"3301009": "Campos", "3302403": "Macaé"},
-        page_size=1,
-        request_timeout=1,
-    )
+    result = pipeline.run_cnes({"3301009": "Campos", "3302403": "Macaé"}, page_size=1)
 
     assert isinstance(result, Path)
     assert [kind for kind, _ in calls] == ["bronze", "bronze"]
     assert [code for code, _ in fetch_calls] == ["3301009", "3302403"]
     assert all(kwargs["limit"] == 1 for _, kwargs in fetch_calls)
-    assert all(kwargs["timeout"] == 1 for _, kwargs in fetch_calls)
-    assert fetch_calls[0][1]["session"] is fetch_calls[1][1]["session"]
     consolidated = pd.read_parquet(result)
     parquet = result
     assert len(consolidated) == 2
@@ -285,7 +277,6 @@ def test_run_cnes_publishes_consolidated_snapshot_and_metadata(tmp_path, monkeyp
     assert metadata["rows"] == 2
     assert metadata["municipios"] == ["3301009", "3302403"]
     assert metadata["cnes_page_size"] == 1
-    assert metadata["cnes_request_timeout"] == 1
     assert metadata["ingested_at"].endswith("+00:00")
     assert parquet == result
 
@@ -303,7 +294,6 @@ def test_run_cnes_uses_explicit_geographic_scope_without_catalog(tmp_path, monke
     monkeypatch.setattr(pipeline, "write_bronze_cnes", lambda *args, **kwargs: None)
     monkeypatch.setattr(pipeline, "transform_cnes", lambda df, **kwargs: _silver(str(df.iloc[0]["codigo_cnes"])))
     monkeypatch.setattr(pipeline, "asset_directory", lambda *args, **kwargs: None)
-    monkeypatch.setattr(pipeline, "write_parquet_atomic", lambda *args, **kwargs: None)
     monkeypatch.setattr(pipeline, "write_json_atomic", lambda *args, **kwargs: None)
 
     pipeline.run_cnes(geographic_scope=scope)
@@ -332,7 +322,6 @@ def test_run_cnes_respeita_municipios_explicitos_com_catalogo(tmp_path, monkeypa
     monkeypatch.setattr(pipeline, "write_bronze_cnes", lambda *args, **kwargs: None)
     monkeypatch.setattr(pipeline, "transform_cnes", lambda df, **kwargs: _silver(str(df.iloc[0]["codigo_cnes"])))
     monkeypatch.setattr(pipeline, "asset_directory", lambda *args, **kwargs: None)
-    monkeypatch.setattr(pipeline, "write_parquet_atomic", lambda *args, **kwargs: None)
     monkeypatch.setattr(pipeline, "write_json_atomic", lambda *args, **kwargs: None)
 
     pipeline.run_cnes({"3302403": "Macaé"}, catalog=catalog)
@@ -413,17 +402,14 @@ def test_run_cnes_checkpoint_binds_ibge_release_identity(tmp_path, monkeypatch, 
             "ibge_catalog_id": "ibge-dtb-2025",
             "ibge_catalog_sha256": "a" * 64,
             "cnes_page_size": 100,
-            "cnes_request_timeout": 60.0,
             "ingested_at": "2026-01-01T00:00:00+00:00",
             "completed": {},
         }),
         encoding="utf-8",
     )
-    request_session = mocker.Mock()
     monkeypatch.setattr(pipeline, "BASE_DIR", tmp_path)
     from app.pipeline.cnes import bronze as bronze_module
     monkeypatch.setattr(bronze_module, "BASE_DIR", tmp_path)
-    monkeypatch.setattr(pipeline, "session_with_retries", lambda: request_session)
     monkeypatch.setattr(
         pipeline,
         "fetch_estabelecimentos",
@@ -435,7 +421,6 @@ def test_run_cnes_checkpoint_binds_ibge_release_identity(tmp_path, monkeypatch, 
         lambda df, **kwargs: _silver(str(df.iloc[0]["codigo_cnes"])),
     )
     monkeypatch.setattr(pipeline, "asset_directory", lambda *args, **kwargs: None)
-    monkeypatch.setattr(pipeline, "write_parquet_atomic", lambda *args, **kwargs: None)
     monkeypatch.setattr(pipeline, "write_json_atomic", lambda *args, **kwargs: None)
 
     pipeline.run_cnes(
@@ -443,9 +428,6 @@ def test_run_cnes_checkpoint_binds_ibge_release_identity(tmp_path, monkeypatch, 
         geographic_scope=scope,
         checkpoint_path=checkpoint,
     )
-
-    request_session.close.assert_called_once()
-
 
 def test_run_cnes_rejects_empty_scope():
     with pytest.raises(ValueError) as error:
@@ -464,29 +446,6 @@ def test_run_cnes_rejects_invalid_page_size(page_size, monkeypatch):
     assert str(error.value) == "page_size CNES deve ser um inteiro maior que zero"
 
 
-@pytest.mark.parametrize("timeout", [0, -1])
-def test_run_cnes_rejects_non_positive_timeout(timeout, monkeypatch):
-    def unexpected_network_call(code):
-        raise AssertionError(f"a validação deveria bloquear antes da rede: {code}")
-
-    monkeypatch.setattr(pipeline, "fetch_estabelecimentos", unexpected_network_call)
-    with pytest.raises(ValueError) as error:
-        pipeline.run_cnes({"3301009": "Campos"}, request_timeout=timeout)
-    assert str(error.value) == "request_timeout CNES deve ser maior que zero"
-
-
-@pytest.mark.parametrize("timeout", [True, "60"])
-def test_run_cnes_rejects_invalid_timeout_type(timeout, monkeypatch):
-    monkeypatch.setattr(
-        pipeline,
-        "fetch_estabelecimentos",
-        lambda code: (_ for _ in ()).throw(AssertionError(f"rede inesperada: {code}")),
-    )
-    with pytest.raises(ValueError) as error:
-        pipeline.run_cnes({"3301009": "Campos"}, request_timeout=timeout)
-    assert str(error.value) == "request_timeout CNES deve ser maior que zero"
-
-
 def test_run_cnes_cli_requires_catalog_for_explicit_scope(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["run_cnes", "--ufs", "SP"])
     with pytest.raises(SystemExit, match="1"):
@@ -502,7 +461,7 @@ def test_run_cnes_cli_passes_selected_ufs_and_page_size(mocker, monkeypatch, tmp
     monkeypatch.setattr(
         sys, "argv", [
             "run_cnes", "--catalog-root", str(tmp_path), "--ufs", "SP,MG",
-        "--page-size", "250", "--request-timeout", "12",
+        "--page-size", "250",
         ],
     )
 
@@ -510,7 +469,7 @@ def test_run_cnes_cli_passes_selected_ufs_and_page_size(mocker, monkeypatch, tmp
 
     select.assert_called_once_with(catalog, municipalities=None, ufs=["SP", "MG"], all_brazil=False)
     runner.assert_called_once_with(
-        catalog=catalog, geographic_scope=selected, page_size=250, request_timeout=12.0,
+        catalog=catalog, geographic_scope=selected, page_size=250,
         continue_on_error=False, workers=1,
     )
 
@@ -539,22 +498,13 @@ def test_run_cnes_cli_exige_catalogo_nacional_para_all_brazil(mocker, monkeypatc
     runner.assert_called_once()
 
 
-def test_run_cnes_paralleliza_buscas_em_janelas_limitadas(tmp_path, monkeypatch, mocker):
+def test_run_cnes_paralleliza_buscas_em_janelas_limitadas(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline, "BASE_DIR", tmp_path)
     from app.pipeline.cnes import bronze as bronze_module
     monkeypatch.setattr(bronze_module, "BASE_DIR", tmp_path)
-    sessions = []
     calls = []
-
-    def make_session():
-        session = mocker.Mock()
-        sessions.append(session)
-        return session
-
-    monkeypatch.setattr(pipeline, "session_with_retries", make_session)
     monkeypatch.setattr(
-        pipeline, "fetch_estabelecimentos",
-        lambda code, **kwargs: calls.append((code, kwargs["session"])) or _bronze(code),
+        pipeline, "fetch_estabelecimentos", lambda code, **kwargs: calls.append(code) or _bronze(code),
     )
     monkeypatch.setattr(
         pipeline, "transform_cnes", lambda df, **kwargs: _silver(str(df.iloc[0]["codigo_cnes"])),
@@ -567,22 +517,12 @@ def test_run_cnes_paralleliza_buscas_em_janelas_limitadas(tmp_path, monkeypatch,
     )
 
     assert result.exists()
-    assert [code for code, _ in calls] == ["3301009", "3302403", "3302205"]
-    assert len(sessions) == 3
-    assert {session.close.call_count for session in sessions} == {1}
+    assert calls == ["3301009", "3302403", "3302205"]
 
 
 def test_parallel_fetch_batches_encaminha_parametros_a_cada_worker(mocker):
     catalog = Mock()
-    sessions = []
     calls = []
-
-    def make_session():
-        session = mocker.Mock()
-        sessions.append(session)
-        return session
-
-    monkeypatch = mocker.patch.object(pipeline, "session_with_retries", side_effect=make_session)
     fetch = mocker.patch.object(
         pipeline,
         "fetch_estabelecimentos",
@@ -591,28 +531,17 @@ def test_parallel_fetch_batches_encaminha_parametros_a_cada_worker(mocker):
 
     result = list(_parallel_fetch_batches(
         ["M1", "M2"], page_size=17, catalog=catalog,
-        request_timeout=3.5, workers=2,
+        workers=2,
     ))
 
     assert [code for code, _ in result] == ["M1", "M2"]
     assert [code for code, _ in calls] == ["M1", "M2"]
     assert all(call["limit"] == 17 for _, call in calls)
     assert all(call["catalog"] is catalog for _, call in calls)
-    assert all(call["timeout"] == 3.5 for _, call in calls)
-    assert {call["session"] for _, call in calls} == set(sessions)
     assert fetch.call_count == 2
-    assert {session.close.call_count for session in sessions} == {1}
-    assert monkeypatch.call_count == 2
 
 
-def test_run_cnes_workers_rejeita_sessao_compartilhada(mocker):
-    with pytest.raises(ValueError, match="sessão compartilhada"):
-        pipeline.run_cnes(
-            {"3301009": "Campos"}, workers=2, session=mocker.Mock(),
-        )
-
-
-def test_run_cnes_uses_configured_page_size_with_catalog(mocker, tmp_path, monkeypatch):
+def test_run_cnes_uses_configured_page_size_with_catalog(tmp_path, monkeypatch):
     from app.pipeline.reference.ibge.catalog import InMemoryMunicipalityCatalog
     from app.pipeline.reference.ibge.models import CatalogMetadata, Municipality
 
@@ -626,11 +555,8 @@ def test_run_cnes_uses_configured_page_size_with_catalog(mocker, tmp_path, monke
         CatalogMetadata("test", 2025, "fixture", "fixture://", "2026-01-01T00:00:00Z", "hash"),
     )
     calls = []
-    request_session = mocker.Mock()
     monkeypatch.setattr(pipeline, "BASE_DIR", tmp_path)
-    monkeypatch.setattr(pipeline, "session_with_retries", lambda: request_session)
     monkeypatch.setattr(pipeline, "write_bronze_cnes", lambda *args, **kwargs: None)
-    monkeypatch.setattr(pipeline, "write_parquet_atomic", lambda *args, **kwargs: None)
     monkeypatch.setattr(pipeline, "write_json_atomic", lambda *args, **kwargs: None)
     monkeypatch.setattr(
         pipeline, "fetch_estabelecimentos",
@@ -641,7 +567,7 @@ def test_run_cnes_uses_configured_page_size_with_catalog(mocker, tmp_path, monke
     pipeline.run_cnes(catalog=catalog, page_size=250)
 
     assert calls == [
-        (code, {"limit": 250, "catalog": catalog, "session": request_session, "timeout": 60.0})
+        (code, {"limit": 250, "catalog": catalog})
         for code in ("3301009", "3305000", "3302205", "3302403")
     ]
 
@@ -713,7 +639,6 @@ def test_run_cnes_rejeita_municipio_em_completed_e_failed(tmp_path):
             "ibge_catalog_id": None,
             "ibge_catalog_sha256": None,
             "cnes_page_size": 100,
-            "cnes_request_timeout": 60.0,
             "continue_on_error": True,
             "ingested_at": "2026-01-01T00:00:00+00:00",
             "completed": {
@@ -831,7 +756,6 @@ def test_run_cnes_checkpoint_rejects_changed_parameters(tmp_path, monkeypatch):
             "ibge_catalog_id": None,
             "ibge_catalog_sha256": None,
             "cnes_page_size": 100,
-            "cnes_request_timeout": 60.0,
             "ingested_at": "2026-01-01T00:00:00+00:00",
             "completed": {},
         }),
@@ -852,7 +776,6 @@ def test_run_cnes_checkpoint_rejects_invalid_completed_shape(tmp_path):
             "ibge_catalog_id": None,
             "ibge_catalog_sha256": None,
             "cnes_page_size": 100,
-            "cnes_request_timeout": 60.0,
             "ingested_at": "2026-01-01T00:00:00+00:00",
             "completed": [],
         }),
@@ -871,7 +794,6 @@ def test_run_cnes_checkpoint_rejects_completed_municipio_fora_do_escopo(tmp_path
             "ibge_catalog_id": None,
             "ibge_catalog_sha256": None,
             "cnes_page_size": 100,
-            "cnes_request_timeout": 60.0,
             "ingested_at": "2026-01-01T00:00:00+00:00",
             "completed": {"3302403": {}},
         }),
@@ -890,7 +812,6 @@ def test_run_cnes_checkpoint_rejects_completed_entry_invalida(tmp_path):
             "ibge_catalog_id": None,
             "ibge_catalog_sha256": None,
             "cnes_page_size": 100,
-            "cnes_request_timeout": 60.0,
             "ingested_at": "2026-01-01T00:00:00+00:00",
             "completed": {"3301009": {"bronze_path": "data.parquet"}},
         }),
@@ -927,7 +848,6 @@ def test_run_cnes_checkpoint_rejects_invalid_timestamp(tmp_path):
             "ibge_catalog_id": None,
             "ibge_catalog_sha256": None,
             "cnes_page_size": 100,
-            "cnes_request_timeout": 60.0,
             "ingested_at": "not-a-date",
             "completed": {},
         }),

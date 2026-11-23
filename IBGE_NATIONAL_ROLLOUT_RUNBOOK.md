@@ -65,7 +65,6 @@ python -m app.pipeline.run_cnes \
   --catalog-root /data/reference/ibge \
   --all-brazil \
   --page-size 100 \
-  --request-timeout 60 \
   --workers 8 \
   --continue-on-error \
   --checkpoint /data/reference/cnes-2025.json

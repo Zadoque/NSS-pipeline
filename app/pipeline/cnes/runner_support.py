@@ -9,7 +9,6 @@ import tempfile
 import duckdb
 import pandas as pd
 import pyarrow.parquet as pq
-import requests
 import fcntl
 
 from ..reference.ibge.models import MunicipalityCatalog, ResolutionStatus
@@ -92,10 +91,8 @@ def validate_checkpoint_failed(failed: object, municipios: dict[str, str]) -> di
 
 
 def classify_error(error: Exception) -> str:
-    if isinstance(error, (requests.exceptions.Timeout, requests.exceptions.ConnectionError)):
+    if isinstance(error, (TimeoutError, ConnectionError, OSError)):
         return "NETWORK_ERROR"
-    if isinstance(error, requests.exceptions.HTTPError):
-        return "HTTP_ERROR"
     if isinstance(error, ValueError):
         return "VALIDATION_ERROR"
     if isinstance(error, RuntimeError):
@@ -103,22 +100,18 @@ def classify_error(error: Exception) -> str:
     return "PROCESSING_ERROR"
 
 
-def parallel_fetch_batches(municipalities, *, page_size, catalog, request_timeout, workers):
+def parallel_fetch_batches(municipalities, *, page_size, catalog, workers):
     from .. import run_cnes as service
     for start in range(0, len(municipalities), workers * 4):
         batch = municipalities[start:start + workers * 4]
 
         def fetch_one(code):
-            worker_session = service.session_with_retries()
             try:
                 return service.fetch_estabelecimentos(
                     code, limit=page_size, catalog=catalog,
-                    session=worker_session, timeout=request_timeout,
                 )
             except Exception as error:
                 return error
-            finally:
-                worker_session.close()
 
         with ThreadPoolExecutor(max_workers=workers) as executor:
             futures = {code: executor.submit(fetch_one, code) for code in batch}

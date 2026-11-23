@@ -45,18 +45,16 @@ def test_national_cnes_scope_resolves_every_dtb_municipality(tmp_path, monkeypat
     scope = select_scope(catalog, all_brazil=True)
     assert scope.count == 5571
 
-    calls: list[tuple[str, object]] = []
+    calls: list[str] = []
     published: dict[str, object] = {}
     monkeypatch.setattr(pipeline, "BASE_DIR", tmp_path)
     monkeypatch.setattr(pipeline, "write_bronze_cnes", lambda *args, **kwargs: None)
-    monkeypatch.setattr(pipeline, "write_parquet_atomic", lambda frame, path: published.update(frame=frame, path=path))
     monkeypatch.setattr(pipeline, "write_json_atomic", lambda data, path: published.update(metadata=data))
     monkeypatch.setattr(pipeline, "asset_directory", lambda *args, **kwargs: None)
 
-    def fake_fetch(code7, *, limit, catalog, session, timeout):
-        calls.append((code7, session))
+    def fake_fetch(code7, *, limit, catalog):
+        calls.append(code7)
         assert limit == 250
-        assert timeout == 60.0
         municipality = catalog.get_municipality(code7)
         return pd.DataFrame({
             "codigo_cnes": [f"{len(calls):07d}"],
@@ -68,14 +66,12 @@ def test_national_cnes_scope_resolves_every_dtb_municipality(tmp_path, monkeypat
     result = pipeline.run_cnes(catalog=catalog, geographic_scope=scope, page_size=250)
 
     assert len(calls) == 5571
-    assert len({session_id for _, session_id in calls}) == 1
     frame = pd.read_parquet(result)
     assert len(frame) == 5571
     assert frame["cd_mun"].notna().all()
     assert frame["municipality_resolution_status"].eq("VALID").all()
     assert published["metadata"]["ibge_catalog_id"] == "ibge-dtb-national-test"
     assert published["metadata"]["cnes_page_size"] == 250
-    assert published["metadata"]["cnes_request_timeout"] == 60.0
 
 
 def test_national_dtb_catalog_resolves_sinan_gold_across_ufs(monkeypatch):

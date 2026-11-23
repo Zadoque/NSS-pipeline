@@ -24,7 +24,9 @@ NEIGHBORHOOD_NAME_ONLY = "NOTIFICATION_NEIGHBORHOOD_NAME_ONLY"
 
 
 def name_only_neighborhood_id(municipality_code: str, name: object) -> str | None:
-    normalized = " ".join(str(name or "").split())
+    if name is None or pd.isna(name):
+        return None
+    normalized = " ".join(str(name).split())
     if not normalized or normalized.casefold() in {"nan", "<na>", "none"}:
         return None
     encoded = quote(normalized, safe="-_.~")

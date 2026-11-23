@@ -1,25 +1,15 @@
 from __future__ import annotations
 
-import argparse
-from concurrent.futures import ThreadPoolExecutor
-import hashlib
-import json
 import logging
 import os
-import tempfile
 from time import monotonic
 from datetime import UTC, datetime
 from pathlib import Path
 
-import duckdb
 import pandas as pd
-import pyarrow.parquet as pq
-import requests
 
-import fcntl
-
-from .atomic_io import write_json_atomic, write_parquet_atomic
-from .cnes.bronze import fetch_estabelecimentos, session_with_retries, write_bronze_cnes
+from .atomic_io import write_json_atomic
+from .cnes.bronze import fetch_estabelecimentos, write_bronze_cnes
 from .cnes.geocoding import (
     Geocoder,
     NominatimGeocoder,
@@ -29,7 +19,7 @@ from .cnes.geocoding import (
 from .cnes.silver import transform_cnes
 from .territory_mapping import enrich_cnes_territories
 from .territory_assets import asset_directory
-from .reference.ibge.models import MunicipalityCatalog, ResolutionStatus
+from .reference.ibge.models import MunicipalityCatalog
 from .reference.ibge.storage import load_active_catalog
 from .scope import GeographicScope, legacy_rj_mapping, select_scope, validate_scope_catalog
 from .observability import export_stage_metrics
@@ -51,7 +41,6 @@ BASE_DIR = Path(os.environ.get("PIPELINE_DATA_DIR", "/data"))
 TERRITORY_ASSETS_DIR = Path(__file__).resolve().parents[2] / "territories"
 logger = logging.getLogger(__name__)
 DEFAULT_CNES_PAGE_SIZE = 100
-DEFAULT_CNES_REQUEST_TIMEOUT = 60.0
 _SHA256_LENGTH = 64
 
 
@@ -86,8 +75,6 @@ def run_cnes(
     catalog: MunicipalityCatalog | None = None,
     geographic_scope: GeographicScope | None = None,
     page_size: int = DEFAULT_CNES_PAGE_SIZE,
-    session=None,
-    request_timeout: float = DEFAULT_CNES_REQUEST_TIMEOUT,
     checkpoint_path: Path | None = None,
     continue_on_error: bool = False,
     workers: int = 1,
@@ -106,8 +93,6 @@ def run_cnes(
             catalog=catalog,
             geographic_scope=geographic_scope,
             page_size=page_size,
-            session=session,
-            request_timeout=request_timeout,
             checkpoint_path=checkpoint_path,
             continue_on_error=continue_on_error,
             workers=workers,
