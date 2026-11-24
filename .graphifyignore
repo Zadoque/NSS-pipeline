@@ -1,0 +1,7 @@
+# Dados de entrada e artefatos territoriais gerados
+*.xlsx
+*.parquet
+*.geojson
+data/
+territories/*.json
+territories/*.geojson
