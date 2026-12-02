@@ -87,18 +87,19 @@ def transform_file(
     source = Path(source)
     now = run_at or datetime.now(UTC)
     batch_id = now.strftime("%Y%m%dT%H%M%SZ")
+    df = transform(source)
+    first_year = df["data_notificacao"].dt.year.dropna().min()
+    source_year = int(first_year) if pd.notna(first_year) else 2026
     directory = (
-        BASE_DIR / "silver" / "esporo" / f"source_year={2026}" 
+        BASE_DIR / "silver" / "esporo" / f"source_year={source_year}"
         / f"ingestion_date={now.date()}" / f"batch_id={batch_id}"
     )
     parquet = directory / "data.parquet"
-
-    df = transform(source)
     write_parquet_atomic(df, parquet)
 
     metadata = {
         "disease": "ESPORO",
-        "source_year": 2026,
+        "source_year": source_year,
         "batch_id": batch_id,
         "ingested_at": now.isoformat(),
         "rows": len(df.index),

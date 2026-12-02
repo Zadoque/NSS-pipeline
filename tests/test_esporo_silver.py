@@ -81,6 +81,8 @@ def test_transform_file_grava_colunas_sem_perder_registros(tmp_path, monkeypatch
     entrada["Nome do animal:"] = nomes
     if vazio:
         entrada = entrada.iloc[:0]
+    else:
+        entrada["Data da Notificação"] = ["2025-08-13", "2026-09-22"]
     origem = tmp_path / "bronze.parquet"
     entrada.to_parquet(origem, index=False)
     monkeypatch.setattr(silver, "BASE_DIR", tmp_path / "data")
@@ -91,6 +93,9 @@ def test_transform_file_grava_colunas_sem_perder_registros(tmp_path, monkeypatch
 
     assert len(resultado) == len(entrada) == metadata["rows"]
     assert metadata["columns"] == resultado.columns.tolist()
+    expected_source_year = 2026 if vazio else 2025
+    assert metadata["source_year"] == expected_source_year
+    assert destino.parents[2].name == f"source_year={expected_source_year}"
     assert resultado["numero_notificacao"].dtype == "Int64"
     assert resultado["ano_notificacao_nome"].dtype == "Int64"
     if not vazio:
