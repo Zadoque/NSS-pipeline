@@ -4,6 +4,7 @@ on:
   push:
     branches: [main, master, work/nss-pipeline]
   pull_request:
+  workflow_dispatch:
 
 jobs:
   unit-tests:
