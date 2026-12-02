@@ -103,7 +103,13 @@ def transform_from_database(engine, run_at: datetime | None = None) -> Path:
     return _write_artifact(records, run_at or datetime.now(UTC))
 
 
-def load_clinical_gold_to_postgres(engine: Engine, gold: pd.DataFrame, batch_id: str) -> None:
+def load_clinical_gold_to_postgres(
+    engine: Engine,
+    gold: pd.DataFrame,
+    batch_id: str,
+    *,
+    source_extracted_at: datetime | None = None,
+) -> None:
     """Publish clinical facts and their metadata snapshot atomically."""
     if not isinstance(batch_id, str) or not 1 <= len(batch_id) <= 20:
         raise ValueError("batch_id clínico inválido")
@@ -112,6 +118,15 @@ def load_clinical_gold_to_postgres(engine: Engine, gold: pd.DataFrame, batch_id:
         raise ValueError(f"Gold clínica sem colunas de publicação: {sorted(missing)}")
     if not gold.empty and not gold["source_dataset"].eq(SOURCE_DATASET).all():
         raise ValueError("Gold clínica com source_dataset divergente")
+    extracted_at = source_extracted_at or datetime.now(UTC)
+    fingerprint_rows = gold[PERSISTED_COLUMNS[:-1]].copy().astype(object)
+    fingerprint_rows = fingerprint_rows.where(pd.notna(fingerprint_rows), None)
+    fingerprint_rows = fingerprint_rows.sort_values(
+        PERSISTED_COLUMNS[:-1], na_position="first"
+    ).reset_index(drop=True)
+    fingerprint = hashlib.sha256(
+        pd.util.hash_pandas_object(fingerprint_rows, index=False).values.tobytes()
+    ).hexdigest()
     rows = gold.copy()
     rows["batch_id"] = batch_id
     rows = rows[PERSISTED_COLUMNS].astype(object).where(pd.notna(rows), None)
@@ -128,6 +143,33 @@ def load_clinical_gold_to_postgres(engine: Engine, gold: pd.DataFrame, batch_id:
           cases_total = EXCLUDED.cases_total, loaded_at = now()
     """)
     with engine.begin() as conn:
+        conn.execute(
+            text("SELECT pg_advisory_xact_lock(hashtext(:key))"),
+            {"key": f"nss:animal:{SOURCE_DATASET}"},
+        )
+        current = conn.execute(
+            text("""
+                SELECT batch_id, source_extracted_at
+                FROM analytics_animal.pipeline_metadata_current
+                WHERE source_dataset=:source FOR UPDATE
+            """),
+            {"source": SOURCE_DATASET},
+        ).one_or_none()
+        existing_fingerprint = conn.execute(
+            text("""
+                SELECT publication_fingerprint
+                FROM analytics_animal.pipeline_metadata_history
+                WHERE source_dataset=:source AND batch_id=:batch
+            """),
+            {"source": SOURCE_DATASET, "batch": batch_id},
+        ).scalar_one_or_none()
+        if existing_fingerprint is not None:
+            if existing_fingerprint != fingerprint:
+                raise ValueError("batch_id clínico reutilizado com conteúdo diferente")
+            return
+        if current is not None and current.source_extracted_at > extracted_at:
+            raise ValueError("publicação clínica desatualizada; snapshot vigente foi preservado")
+
         conn.execute(statement, rows.to_dict(orient="records"))
         published_at = datetime.now(UTC)
         total_cases = int(gold["cases_total"].sum()) if not gold.empty else 0
@@ -140,13 +182,10 @@ def load_clinical_gold_to_postgres(engine: Engine, gold: pd.DataFrame, batch_id:
             int(year)
             for year in gold["year"].dropna().astype(int).unique()
         ) if not gold.empty else []
-        fingerprint = hashlib.sha256(
-            f"{SOURCE_DATASET}:{batch_id}".encode("utf-8")
-        ).hexdigest()
         metadata = {
             "source_dataset": SOURCE_DATASET,
             "batch_id": batch_id,
-            "source_extracted_at": published_at,
+            "source_extracted_at": extracted_at,
             "published_at": published_at,
             "geographic_level": "MUNICIPALITY",
             "geographic_basis": "NOTIFICATION_MUNICIPALITY",
@@ -198,11 +237,13 @@ def load_clinical_gold_to_postgres(engine: Engine, gold: pd.DataFrame, batch_id:
 
 def _write_artifact(records: pd.DataFrame, run_at: datetime) -> Path:
     result = aggregate_eligible(records)
-    directory = BASE_DIR / "gold" / "veterinary_clinical" / f"batch_id={run_at.strftime('%Y%m%dT%H%M%SZ')}"
+    batch_id = run_at.strftime("%Y%m%d%H%M%S%f")
+    directory = BASE_DIR / "gold" / "veterinary_clinical" / f"batch_id={batch_id}"
     destination = directory / "data.parquet"
     write_parquet_atomic(result, destination)
     write_json_atomic({
         "source_dataset": SOURCE_DATASET,
+        "batch_id": batch_id,
         "source_view": SOURCE_VIEW,
         "gold_target": "clinical",
         "input_rows": int(len(records)),
