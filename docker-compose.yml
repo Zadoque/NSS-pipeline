@@ -17,7 +17,7 @@ services:
       PROMETHEUS_PUSHGATEWAY_URL: ${PROMETHEUS_PUSHGATEWAY_URL:-http://pushgateway:9091}
 
   migrate:
-    image: ${NSS_DATABASE_IMAGE:-nss-database:0001}
+    image: ${NSS_DATABASE_IMAGE:-nss-database:0005}
     depends_on:
       db:
         condition: service_healthy

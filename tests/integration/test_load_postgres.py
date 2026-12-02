@@ -43,7 +43,7 @@ def postgres_engine():
             version = conn.execute(text(
                 "SELECT version FROM nss_schema.version WHERE component = 'analytics'"
             )).scalar_one()
-        assert version == "0003", "Prepare o PostgreSQL de teste com a imagem NSS-database"
+        assert version == "0005", "Prepare o PostgreSQL de teste com a imagem NSS-database"
         yield engine
     finally:
         engine.dispose()
@@ -63,6 +63,9 @@ def _limpar_fato_entre_testes(postgres_engine):
             "analytics.pipeline_metadata_current",
             "analytics.pipeline_metadata_history",
             "analytics_animal.fato_clinical",
+            "analytics_animal.fato_esporo_historical",
+            "analytics_animal.pipeline_metadata_current",
+            "analytics_animal.pipeline_metadata_history",
         ):
             conn.execute(text(f"DELETE FROM {table}"))
 
@@ -671,6 +674,13 @@ def test_gold_clinica_publica_em_tabela_independente_e_idempotente(postgres_engi
 
     with postgres_engine.connect() as conn:
         clinical = conn.execute(text("SELECT count(*), sum(cases_total) FROM analytics_animal.fato_clinical WHERE batch_id='clinical-b1' AND source_dataset='VET_NOTIFICATION_CLINICAL'")).one()
+        metadata = conn.execute(text("SELECT batch_id, total_cases, mapped_cases, unknown_territory_cases, available_years, publication_fingerprint FROM analytics_animal.pipeline_metadata_current WHERE source_dataset='VET_NOTIFICATION_CLINICAL'")).one()
         historical = conn.execute(text("SELECT count(*) FROM analytics.fato_casos WHERE batch_id='hist-b1'" )).scalar_one()
     assert tuple(clinical) == (2, 2)
+    assert metadata.batch_id == "clinical-b1"
+    assert metadata.total_cases == 2
+    assert metadata.mapped_cases == 1
+    assert metadata.unknown_territory_cases == 1
+    assert list(metadata.available_years) == [2026]
+    assert len(metadata.publication_fingerprint) == 64
     assert historical == 1

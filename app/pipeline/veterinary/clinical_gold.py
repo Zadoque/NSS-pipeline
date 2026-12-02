@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -103,7 +104,7 @@ def transform_from_database(engine, run_at: datetime | None = None) -> Path:
 
 
 def load_clinical_gold_to_postgres(engine: Engine, gold: pd.DataFrame, batch_id: str) -> None:
-    """Publish only the clinical Gold table; historical ESPORO is never touched."""
+    """Publish clinical facts and their metadata snapshot atomically."""
     if not isinstance(batch_id, str) or not 1 <= len(batch_id) <= 20:
         raise ValueError("batch_id clínico inválido")
     missing = set(PERSISTED_COLUMNS[:-1]) - set(gold.columns)
@@ -128,6 +129,71 @@ def load_clinical_gold_to_postgres(engine: Engine, gold: pd.DataFrame, batch_id:
     """)
     with engine.begin() as conn:
         conn.execute(statement, rows.to_dict(orient="records"))
+        published_at = datetime.now(UTC)
+        total_cases = int(gold["cases_total"].sum()) if not gold.empty else 0
+        mapped_cases = (
+            int(gold.loc[gold["municipality_ibge"].notna(), "cases_total"].sum())
+            if not gold.empty
+            else 0
+        )
+        years = sorted(
+            int(year)
+            for year in gold["year"].dropna().astype(int).unique()
+        ) if not gold.empty else []
+        fingerprint = hashlib.sha256(
+            f"{SOURCE_DATASET}:{batch_id}".encode("utf-8")
+        ).hexdigest()
+        metadata = {
+            "source_dataset": SOURCE_DATASET,
+            "batch_id": batch_id,
+            "source_extracted_at": published_at,
+            "published_at": published_at,
+            "geographic_level": "MUNICIPALITY",
+            "geographic_basis": "NOTIFICATION_MUNICIPALITY",
+            "total_cases": total_cases,
+            "mapped_cases": mapped_cases,
+            "unknown_territory_cases": total_cases - mapped_cases,
+            "available_years": years,
+            "publication_fingerprint": fingerprint,
+        }
+        conn.execute(
+            text("""
+                INSERT INTO analytics_animal.pipeline_metadata_history
+                  (source_dataset, batch_id, source_extracted_at, published_at,
+                   geographic_level, geographic_basis, total_cases, mapped_cases,
+                   unknown_territory_cases, available_years, publication_fingerprint)
+                VALUES
+                  (:source_dataset, :batch_id, :source_extracted_at, :published_at,
+                   :geographic_level, :geographic_basis, :total_cases, :mapped_cases,
+                   :unknown_territory_cases, :available_years, :publication_fingerprint)
+                ON CONFLICT (source_dataset, batch_id) DO NOTHING
+            """),
+            metadata,
+        )
+        conn.execute(
+            text("""
+                INSERT INTO analytics_animal.pipeline_metadata_current
+                  (source_dataset, batch_id, source_extracted_at, published_at,
+                   geographic_level, geographic_basis, total_cases, mapped_cases,
+                   unknown_territory_cases, available_years, publication_fingerprint)
+                VALUES
+                  (:source_dataset, :batch_id, :source_extracted_at, :published_at,
+                   :geographic_level, :geographic_basis, :total_cases, :mapped_cases,
+                   :unknown_territory_cases, :available_years, :publication_fingerprint)
+                ON CONFLICT (source_dataset) DO UPDATE SET
+                  batch_id = EXCLUDED.batch_id,
+                  source_extracted_at = EXCLUDED.source_extracted_at,
+                  published_at = EXCLUDED.published_at,
+                  geographic_level = EXCLUDED.geographic_level,
+                  geographic_basis = EXCLUDED.geographic_basis,
+                  total_cases = EXCLUDED.total_cases,
+                  mapped_cases = EXCLUDED.mapped_cases,
+                  unknown_territory_cases = EXCLUDED.unknown_territory_cases,
+                  available_years = EXCLUDED.available_years,
+                  publication_fingerprint = EXCLUDED.publication_fingerprint
+            """),
+            metadata,
+        )
 
 
 def _write_artifact(records: pd.DataFrame, run_at: datetime) -> Path:
