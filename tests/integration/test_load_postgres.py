@@ -688,6 +688,30 @@ def test_gold_clinica_publica_em_tabela_independente_e_idempotente(postgres_engi
     assert historical == 1
 
 
+def test_gold_clinica_publica_snapshot_vazio(postgres_engine):
+    empty_records = pd.DataFrame(columns=[
+        "source_record_id", "disease_code", "species_code", "sex_code",
+        "castration_code", "age_band_code", "breed_name", "is_mixed_breed",
+        "notification_date", "territory_basis", "municipality_ibge", "neighborhood_id",
+    ])
+    gold = aggregate_eligible(empty_records)
+    load_clinical_gold_to_postgres(postgres_engine, gold, "clinical-empty")
+
+    with postgres_engine.connect() as conn:
+        current = conn.execute(text(
+            "SELECT batch_id, total_cases, mapped_cases, unknown_territory_cases, available_years "
+            "FROM analytics_animal.pipeline_metadata_current "
+            "WHERE source_dataset='VET_NOTIFICATION_CLINICAL'"
+        )).one()
+        facts = conn.execute(text(
+            "SELECT count(*) FROM analytics_animal.fato_clinical "
+            "WHERE source_dataset='VET_NOTIFICATION_CLINICAL' AND batch_id='clinical-empty'"
+        )).scalar_one()
+
+    assert tuple(current) == ("clinical-empty", 0, 0, 0, [])
+    assert facts == 0
+
+
 def test_gold_clinica_concurrent_batches_keep_one_complete_current_snapshot(postgres_engine):
     first = pd.DataFrame([
         {"source_record_id": "concurrent-a", "disease_code": "ESPORO", "species_code": 1, "sex_code": "F", "castration_code": 1, "age_band_code": 1, "breed_name": "SRD", "is_mixed_breed": True, "notification_date": datetime(2026, 1, 10).date(), "territory_basis": "ANIMAL_RESIDENCE_VERIFIED", "municipality_ibge": "3301009", "neighborhood_id": "N-1"},

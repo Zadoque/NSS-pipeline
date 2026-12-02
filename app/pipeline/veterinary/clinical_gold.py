@@ -170,7 +170,8 @@ def load_clinical_gold_to_postgres(
         if current is not None and current.source_extracted_at > extracted_at:
             raise ValueError("publicação clínica desatualizada; snapshot vigente foi preservado")
 
-        conn.execute(statement, rows.to_dict(orient="records"))
+        if not rows.empty:
+            conn.execute(statement, rows.to_dict(orient="records"))
         published_at = datetime.now(UTC)
         total_cases = int(gold["cases_total"].sum()) if not gold.empty else 0
         mapped_cases = (
