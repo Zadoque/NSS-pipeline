@@ -51,7 +51,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: Zadoque/NSS-database
-          ref: 45d8f87e6323417e7002bc2c41bc1eb1f3ca9d48
+          ref: ce797a8d976f882ed8f54236e4d5554ad57ed5c2
           path: nss-database-contract
 
       - name: Construir a imagem do NSS-database
@@ -100,7 +100,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: Zadoque/NSS-database
-          ref: b3b49f6a3700d693d79eedf003eedb0517631c7f
+          ref: ce797a8d976f882ed8f54236e4d5554ad57ed5c2
           path: nss-database-contract
 
       - name: Construir a imagem do NSS-database
