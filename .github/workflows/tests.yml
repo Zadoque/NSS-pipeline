@@ -87,6 +87,7 @@ jobs:
       GRAFANA_DB_PASSWORD: ci_grafana_db_secret_2026
       PROMETHEUS_PUSHGATEWAY_URL: http://pushgateway:9091
       DATABASE_URL: postgresql+psycopg2://ci_writer:ci_writer_secret@db:5432/situacao_saude
+      VETERINARY_SOURCE_DATABASE_URL: postgresql+psycopg2://ci_reader:ci_reader_secret@db:5432/situacao_saude
       NSS_DATABASE_IMAGE: nss-database:0001
       NSS_ANALYTICS_READER_USER: ci_reader
       NSS_ANALYTICS_READER_PASSWORD: ci_reader_secret
