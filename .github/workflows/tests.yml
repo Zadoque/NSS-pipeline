@@ -52,11 +52,11 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: Zadoque/NSS-database
-          ref: ce797a8d976f882ed8f54236e4d5554ad57ed5c2
+          ref: 53df081ebd70174e8e4648ea9bcae6405fb28636
           path: nss-database-contract
 
       - name: Construir a imagem do NSS-database
-        run: docker build -t nss-database:0001 nss-database-contract
+        run: docker build -t nss-database:002 nss-database-contract
 
       - name: Preparar PostgreSQL de integração
         run: |
@@ -68,7 +68,7 @@ jobs:
             -e ANALYTICS_WRITER_USER=test_writer -e ANALYTICS_WRITER_PASSWORD=test_writer_pw \
             -e ANALYTICS_MIGRATOR_USER=test_migrator -e ANALYTICS_MIGRATOR_PASSWORD=test_migrator_pw \
             -e GRAFANA_DB_USER=test_grafana -e GRAFANA_DB_PASSWORD=test_grafana_pw \
-            nss-database:0001
+            nss-database:002
 
       - name: Rodar testes de integração
         env:
@@ -88,7 +88,7 @@ jobs:
       PROMETHEUS_PUSHGATEWAY_URL: http://pushgateway:9091
       DATABASE_URL: postgresql+psycopg2://ci_writer:ci_writer_secret@db:5432/situacao_saude
       VETERINARY_SOURCE_DATABASE_URL: postgresql+psycopg2://ci_reader:ci_reader_secret@db:5432/situacao_saude
-      NSS_DATABASE_IMAGE: nss-database:0001
+      NSS_DATABASE_IMAGE: nss-database:002
       NSS_ANALYTICS_READER_USER: ci_reader
       NSS_ANALYTICS_READER_PASSWORD: ci_reader_secret
       NSS_ANALYTICS_WRITER_USER: ci_writer
@@ -102,11 +102,11 @@ jobs:
       - uses: actions/checkout@v7
         with:
           repository: Zadoque/NSS-database
-          ref: ce797a8d976f882ed8f54236e4d5554ad57ed5c2
+          ref: 53df081ebd70174e8e4648ea9bcae6405fb28636
           path: nss-database-contract
 
       - name: Construir a imagem do NSS-database
-        run: docker build -t nss-database:0001 nss-database-contract
+        run: docker build -t nss-database:002 nss-database-contract
 
       - name: Validar configuração do Compose
         run: docker compose --profile observability config --quiet
@@ -231,7 +231,7 @@ jobs:
             -e ANALYTICS_WRITER_USER=restore_writer -e ANALYTICS_WRITER_PASSWORD=restore_writer_secret \
             -e ANALYTICS_MIGRATOR_USER=restore_migrator -e ANALYTICS_MIGRATOR_PASSWORD=restore_migrator_secret \
             -e GRAFANA_DB_USER=restore_grafana_ro -e GRAFANA_DB_PASSWORD="$special_password" \
-            nss-database:0001
+            nss-database:002
           docker run --rm --network "$network" \
             -e PGPASSWORD="$special_password" postgres:16 \
             psql -h "$restore_container" -U restore_grafana_ro -d situacao_saude \

@@ -11,6 +11,7 @@ COPY requirements.txt requirements-dev.txt ./
 RUN pip install --no-cache-dir -r requirements.txt -r requirements-dev.txt
 
 COPY app ./app
+COPY banco_sivs_esporo_animal_campos_23_09_26.xlsx /app/
 COPY territories ./territories
 COPY pytest.ini ./
 COPY pyproject.toml ./

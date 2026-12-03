@@ -13,18 +13,17 @@ from sqlalchemy.engine import Engine
 from ..atomic_io import write_json_atomic, write_parquet_atomic
 
 BASE_DIR = Path("/data")
-SOURCE_DATASET = "VET_NOTIFICATION_CLINICAL"
+SOURCE_DATASET = "VET_WEB_VERIFIED"
 SOURCE_VIEW = "veterinary.v_ingestion_eligible"
 REQUIRED_COLUMNS = {
     "source_record_id", "disease_code", "species_code", "sex_code",
     "castration_code", "age_band_code", "breed_name", "is_mixed_breed",
-    "notification_date", "territory_basis", "municipality_ibge", "neighborhood_id",
+    "notification_date", "notification_municipality_ibge",
 }
 AGE_LABELS = {
     0: "Não informado", 1: "< 1 ano", 2: "1 - 3 anos", 3: "4 - 6 anos",
     4: "7 - 10 anos", 5: "> 10 anos",
 }
-TERRITORY_BASES = {"ANIMAL_RESIDENCE_VERIFIED", "ANIMAL_EXPOSURE_VERIFIED", "UNKNOWN_TERRITORY"}
 PERSISTED_COLUMNS = [
     "source_dataset", "geographic_basis", "disease_code", "year", "month", "date_status",
     "municipality_ibge", "territory_basis", "neighborhood_id", "species_code", "sex_code",
@@ -37,7 +36,7 @@ def extract_eligible(engine) -> pd.DataFrame:
     return pd.read_sql_query(text("""
         SELECT source_record_id, disease_code, species_code, sex_code,
                castration_code, age_band_code, breed_name, is_mixed_breed,
-               notification_date, territory_basis, municipality_ibge, neighborhood_id
+               notification_date, notification_municipality_ibge
         FROM veterinary.v_ingestion_eligible
     """), engine)
 
@@ -59,14 +58,12 @@ def aggregate_eligible(records: pd.DataFrame) -> pd.DataFrame:
     work["month"] = dates.dt.month.astype("Int64")
     work["date_status"] = work["notification_date"].isna().map({True: "UNKNOWN_DATE", False: "AVAILABLE"})
 
-    work["territory_basis"] = work["territory_basis"].fillna("UNKNOWN_TERRITORY").astype("string")
-    if not work["territory_basis"].isin(TERRITORY_BASES).all():
-        raise ValueError("Gold clínica recebeu base territorial inválida")
-    work["municipality_ibge"] = work["municipality_ibge"].astype("string").str.strip()
-    work["neighborhood_id"] = work["neighborhood_id"].astype("string").str.strip()
+    work["municipality_ibge"] = work["notification_municipality_ibge"].astype("string").str.strip()
     unknown = work["municipality_ibge"].isna() | work["municipality_ibge"].eq("")
-    work.loc[unknown, ["municipality_ibge", "neighborhood_id"]] = pd.NA
+    work.loc[unknown, "municipality_ibge"] = pd.NA
+    work["territory_basis"] = "NOTIFICATION_MUNICIPALITY"
     work.loc[unknown, "territory_basis"] = "UNKNOWN_TERRITORY"
+    work["neighborhood_id"] = pd.NA
 
     work["species_code"] = work["species_code"].astype("Int64")
     work["sex_code"] = work["sex_code"].fillna("i").astype("string")
@@ -78,16 +75,14 @@ def aggregate_eligible(records: pd.DataFrame) -> pd.DataFrame:
 
     groups = [
         "disease_code", "year", "month", "date_status", "municipality_ibge",
-        "territory_basis", "neighborhood_id", "species_code", "sex_code",
+        "territory_basis", "species_code", "sex_code",
         "age_band", "breed", "is_mixed_breed",
     ]
-    return (
-        work.groupby(groups, dropna=False, observed=True)
-        .size()
-        .reset_index(name="cases_total")
-        .assign(source_dataset=SOURCE_DATASET, geographic_basis="VERIFIED_CLINICAL_NOTIFICATION")
-        [["source_dataset", "geographic_basis", *groups, "cases_total"]]
-    )
+    gold = work.groupby(groups, dropna=False, observed=True).size().reset_index(name="cases_total")
+    gold["neighborhood_id"] = pd.NA
+    return gold.assign(
+        source_dataset=SOURCE_DATASET, geographic_basis="NOTIFICATION_MUNICIPALITY"
+    )[PERSISTED_COLUMNS[:-1]]
 
 
 def transform_file(source: Path, run_at: datetime | None = None) -> Path:
@@ -250,7 +245,7 @@ def _write_artifact(records: pd.DataFrame, run_at: datetime) -> Path:
         "input_rows": int(len(records)),
         "groups": int(len(result)),
         "cases_total": int(result["cases_total"].sum()),
-        "unknown_territory_rows": int(records["municipality_ibge"].isna().sum()),
+        "unknown_territory_rows": int(records["notification_municipality_ibge"].isna().sum()),
         "unknown_date_rows": int(records["notification_date"].isna().sum()),
         "excluded_personal_fields": ["submitted_by", "clinic_id", "source_event_id"],
     }, directory / "metadata.json")

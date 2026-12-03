@@ -136,12 +136,12 @@ python -m pip install -r requirements.txt -r requirements-dev.txt
 
 ```bash
 mkdir -p data
-docker build -t nss-database:0010 ../NSS-database
+docker build -t nss-database:002 ../NSS-database
 docker compose up -d db
 docker compose run --rm migrate
 ```
 
-A imagem do repositório NSS-database provisiona as roles e aplica as migrations versionadas; consumidores exigem app `0010` e analytics `0005`. Ela rejeita bancos legados sem histórico central. Defina as credenciais conforme o Compose antes da execução.
+A imagem do repositório NSS-database provisiona as roles e aplica as migrations versionadas; o baseline atual fornece app `002` e analytics `001`. Ela rejeita bancos legados sem histórico central. Defina as credenciais conforme o Compose antes da execução.
 
 ### 3. Release IBGE (quando houver escopo explícito)
 
@@ -192,7 +192,7 @@ O volume `./data:/data` mantém os artefatos no host. O fluxo equivalente é:
 ```bash
 mkdir -p data
 docker compose build pipeline
-docker build -t nss-database:0010 ../NSS-database
+docker build -t nss-database:002 ../NSS-database
 docker compose up -d db
 docker compose run --rm migrate
 docker compose run --rm pipeline --disease DENG --year 2026 --columns=""

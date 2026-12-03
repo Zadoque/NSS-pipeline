@@ -43,7 +43,7 @@ def postgres_engine():
             version = conn.execute(text(
                 "SELECT version FROM nss_schema.version WHERE component = 'analytics'"
             )).scalar_one()
-        assert version == "0005", "Prepare o PostgreSQL de teste com a imagem NSS-database"
+        assert version == "001", "Prepare o PostgreSQL de teste com a imagem NSS-database"
         yield engine
     finally:
         engine.dispose()
@@ -664,8 +664,8 @@ def test_publicacoes_concorrentes_do_mesmo_recorte_preservam_um_snapshot_atual(p
 
 def test_gold_clinica_publica_em_tabela_independente_e_idempotente(postgres_engine):
     records = pd.DataFrame([
-        {"source_record_id": "clinical-a", "disease_code": "ESPORO", "species_code": 1, "sex_code": "F", "castration_code": 1, "age_band_code": 0, "breed_name": "SRD", "is_mixed_breed": True, "notification_date": datetime(2026, 1, 10).date(), "territory_basis": "ANIMAL_RESIDENCE_VERIFIED", "municipality_ibge": "3301009", "neighborhood_id": "N-1"},
-        {"source_record_id": "clinical-b", "disease_code": "ESPORO", "species_code": 1, "sex_code": "F", "castration_code": 1, "age_band_code": 0, "breed_name": "SRD", "is_mixed_breed": True, "notification_date": None, "territory_basis": "UNKNOWN_TERRITORY", "municipality_ibge": None, "neighborhood_id": None},
+        {"source_record_id": "clinical-a", "disease_code": "ESPORO", "species_code": 1, "sex_code": "F", "castration_code": 1, "age_band_code": 0, "breed_name": "SRD", "is_mixed_breed": True, "notification_date": datetime(2026, 1, 10).date(), "territory_basis": "ANIMAL_RESIDENCE_VERIFIED", "notification_municipality_ibge": "3301009", "neighborhood_id": "N-1"},
+        {"source_record_id": "clinical-b", "disease_code": "ESPORO", "species_code": 1, "sex_code": "F", "castration_code": 1, "age_band_code": 0, "breed_name": "SRD", "is_mixed_breed": True, "notification_date": None, "territory_basis": "UNKNOWN_TERRITORY", "notification_municipality_ibge": None, "neighborhood_id": None},
     ])
     gold = aggregate_eligible(records)
     _publish(postgres_engine, _gold_exemplo(7), disease_codigo="DENG", batch_id="hist-b1")
@@ -675,8 +675,8 @@ def test_gold_clinica_publica_em_tabela_independente_e_idempotente(postgres_engi
     load_clinical_gold_to_postgres(postgres_engine, next_gold, "clinical-b2")
 
     with postgres_engine.connect() as conn:
-        clinical = conn.execute(text("SELECT batch_id, count(*), sum(cases_total) FROM analytics_animal.fato_clinical WHERE batch_id IN ('clinical-b1','clinical-b2') AND source_dataset='VET_NOTIFICATION_CLINICAL' GROUP BY batch_id ORDER BY batch_id")).all()
-        metadata = conn.execute(text("SELECT batch_id, total_cases, mapped_cases, unknown_territory_cases, available_years, publication_fingerprint FROM analytics_animal.pipeline_metadata_current WHERE source_dataset='VET_NOTIFICATION_CLINICAL'")).one()
+        clinical = conn.execute(text("SELECT batch_id, count(*), sum(cases_total) FROM analytics_animal.fato_clinical WHERE batch_id IN ('clinical-b1','clinical-b2') AND source_dataset='VET_WEB_VERIFIED' GROUP BY batch_id ORDER BY batch_id")).all()
+        metadata = conn.execute(text("SELECT batch_id, total_cases, mapped_cases, unknown_territory_cases, available_years, publication_fingerprint FROM analytics_animal.pipeline_metadata_current WHERE source_dataset='VET_WEB_VERIFIED'")).one()
         historical = conn.execute(text("SELECT count(*) FROM analytics.fato_casos WHERE batch_id='hist-b1'" )).scalar_one()
     assert [tuple(row) for row in clinical] == [("clinical-b1", 2, 2), ("clinical-b2", 1, 1)]
     assert metadata.batch_id == "clinical-b2"
@@ -692,7 +692,7 @@ def test_gold_clinica_publica_snapshot_vazio(postgres_engine):
     empty_records = pd.DataFrame(columns=[
         "source_record_id", "disease_code", "species_code", "sex_code",
         "castration_code", "age_band_code", "breed_name", "is_mixed_breed",
-        "notification_date", "territory_basis", "municipality_ibge", "neighborhood_id",
+        "notification_date", "notification_municipality_ibge",
     ])
     gold = aggregate_eligible(empty_records)
     load_clinical_gold_to_postgres(postgres_engine, gold, "clinical-empty")
@@ -701,11 +701,11 @@ def test_gold_clinica_publica_snapshot_vazio(postgres_engine):
         current = conn.execute(text(
             "SELECT batch_id, total_cases, mapped_cases, unknown_territory_cases, available_years "
             "FROM analytics_animal.pipeline_metadata_current "
-            "WHERE source_dataset='VET_NOTIFICATION_CLINICAL'"
+            "WHERE source_dataset='VET_WEB_VERIFIED'"
         )).one()
         facts = conn.execute(text(
             "SELECT count(*) FROM analytics_animal.fato_clinical "
-            "WHERE source_dataset='VET_NOTIFICATION_CLINICAL' AND batch_id='clinical-empty'"
+            "WHERE source_dataset='VET_WEB_VERIFIED' AND batch_id='clinical-empty'"
         )).scalar_one()
 
     assert tuple(current) == ("clinical-empty", 0, 0, 0, [])
@@ -714,10 +714,10 @@ def test_gold_clinica_publica_snapshot_vazio(postgres_engine):
 
 def test_gold_clinica_concurrent_batches_keep_one_complete_current_snapshot(postgres_engine):
     first = pd.DataFrame([
-        {"source_record_id": "concurrent-a", "disease_code": "ESPORO", "species_code": 1, "sex_code": "F", "castration_code": 1, "age_band_code": 1, "breed_name": "SRD", "is_mixed_breed": True, "notification_date": datetime(2026, 1, 10).date(), "territory_basis": "ANIMAL_RESIDENCE_VERIFIED", "municipality_ibge": "3301009", "neighborhood_id": "N-1"},
+        {"source_record_id": "concurrent-a", "disease_code": "ESPORO", "species_code": 1, "sex_code": "F", "castration_code": 1, "age_band_code": 1, "breed_name": "SRD", "is_mixed_breed": True, "notification_date": datetime(2026, 1, 10).date(), "territory_basis": "ANIMAL_RESIDENCE_VERIFIED", "notification_municipality_ibge": "3301009", "neighborhood_id": "N-1"},
     ])
     second = pd.DataFrame([
-        {"source_record_id": "concurrent-b", "disease_code": "ESPORO", "species_code": 2, "sex_code": "M", "castration_code": 1, "age_band_code": 2, "breed_name": "Canino", "is_mixed_breed": False, "notification_date": datetime(2026, 1, 11).date(), "territory_basis": "ANIMAL_RESIDENCE_VERIFIED", "municipality_ibge": "3301009", "neighborhood_id": "N-2"},
+        {"source_record_id": "concurrent-b", "disease_code": "ESPORO", "species_code": 2, "sex_code": "M", "castration_code": 1, "age_band_code": 2, "breed_name": "Canino", "is_mixed_breed": False, "notification_date": datetime(2026, 1, 11).date(), "territory_basis": "ANIMAL_RESIDENCE_VERIFIED", "notification_municipality_ibge": "3301009", "neighborhood_id": "N-2"},
     ])
     batches = {"clinical-c1": aggregate_eligible(first), "clinical-c2": aggregate_eligible(second)}
 
@@ -733,9 +733,9 @@ def test_gold_clinica_concurrent_batches_keep_one_complete_current_snapshot(post
             future.result()
 
     with postgres_engine.connect() as conn:
-        current = conn.execute(text("SELECT batch_id, total_cases FROM analytics_animal.pipeline_metadata_current WHERE source_dataset='VET_NOTIFICATION_CLINICAL'")).one()
-        current_fact_total = conn.execute(text("SELECT sum(cases_total) FROM analytics_animal.fato_clinical WHERE source_dataset='VET_NOTIFICATION_CLINICAL' AND batch_id=:batch_id"), {"batch_id": current.batch_id}).scalar_one()
-        history_count = conn.execute(text("SELECT count(*) FROM analytics_animal.pipeline_metadata_history WHERE source_dataset='VET_NOTIFICATION_CLINICAL' AND batch_id IN ('clinical-c1','clinical-c2')")).scalar_one()
+        current = conn.execute(text("SELECT batch_id, total_cases FROM analytics_animal.pipeline_metadata_current WHERE source_dataset='VET_WEB_VERIFIED'")).one()
+        current_fact_total = conn.execute(text("SELECT sum(cases_total) FROM analytics_animal.fato_clinical WHERE source_dataset='VET_WEB_VERIFIED' AND batch_id=:batch_id"), {"batch_id": current.batch_id}).scalar_one()
+        history_count = conn.execute(text("SELECT count(*) FROM analytics_animal.pipeline_metadata_history WHERE source_dataset='VET_WEB_VERIFIED' AND batch_id IN ('clinical-c1','clinical-c2')")).scalar_one()
 
     assert current.batch_id in batches
     assert current.total_cases == current_fact_total == int(batches[current.batch_id]["cases_total"].sum())
@@ -744,7 +744,7 @@ def test_gold_clinica_concurrent_batches_keep_one_complete_current_snapshot(post
 
 def test_gold_clinica_rejeita_batch_id_reutilizado_com_conteudo_diferente(postgres_engine):
     first = pd.DataFrame([
-        {"source_record_id": "immutable-a", "disease_code": "ESPORO", "species_code": 1, "sex_code": "F", "castration_code": 1, "age_band_code": 1, "breed_name": "SRD", "is_mixed_breed": True, "notification_date": datetime(2026, 1, 10).date(), "territory_basis": "ANIMAL_RESIDENCE_VERIFIED", "municipality_ibge": "3301009", "neighborhood_id": "N-1"},
+        {"source_record_id": "immutable-a", "disease_code": "ESPORO", "species_code": 1, "sex_code": "F", "castration_code": 1, "age_band_code": 1, "breed_name": "SRD", "is_mixed_breed": True, "notification_date": datetime(2026, 1, 10).date(), "territory_basis": "ANIMAL_RESIDENCE_VERIFIED", "notification_municipality_ibge": "3301009", "neighborhood_id": "N-1"},
     ])
     second = first.copy()
     second["species_code"] = 2
@@ -754,7 +754,7 @@ def test_gold_clinica_rejeita_batch_id_reutilizado_com_conteudo_diferente(postgr
         load_clinical_gold_to_postgres(postgres_engine, aggregate_eligible(second), "clinical-immutable")
 
     with postgres_engine.connect() as conn:
-        current = conn.execute(text("SELECT batch_id, total_cases FROM analytics_animal.pipeline_metadata_current WHERE source_dataset='VET_NOTIFICATION_CLINICAL'")).one()
+        current = conn.execute(text("SELECT batch_id, total_cases FROM analytics_animal.pipeline_metadata_current WHERE source_dataset='VET_WEB_VERIFIED'")).one()
         fact_species = conn.execute(text("SELECT species_code FROM analytics_animal.fato_clinical WHERE batch_id='clinical-immutable'")).scalar_one()
     assert tuple(current) == ("clinical-immutable", 1)
     assert fact_species == 1
@@ -762,7 +762,7 @@ def test_gold_clinica_rejeita_batch_id_reutilizado_com_conteudo_diferente(postgr
 
 def test_gold_clinica_rejeita_snapshot_antigo_sem_reverter_o_vigente(postgres_engine):
     records = pd.DataFrame([
-        {"source_record_id": "monotonic-a", "disease_code": "ESPORO", "species_code": 1, "sex_code": "F", "castration_code": 1, "age_band_code": 1, "breed_name": "SRD", "is_mixed_breed": True, "notification_date": datetime(2026, 1, 10).date(), "territory_basis": "ANIMAL_RESIDENCE_VERIFIED", "municipality_ibge": "3301009", "neighborhood_id": "N-1"},
+        {"source_record_id": "monotonic-a", "disease_code": "ESPORO", "species_code": 1, "sex_code": "F", "castration_code": 1, "age_band_code": 1, "breed_name": "SRD", "is_mixed_breed": True, "notification_date": datetime(2026, 1, 10).date(), "territory_basis": "ANIMAL_RESIDENCE_VERIFIED", "notification_municipality_ibge": "3301009", "neighborhood_id": "N-1"},
     ])
     gold = aggregate_eligible(records)
     load_clinical_gold_to_postgres(
@@ -777,14 +777,14 @@ def test_gold_clinica_rejeita_snapshot_antigo_sem_reverter_o_vigente(postgres_en
         )
 
     with postgres_engine.connect() as conn:
-        current = conn.execute(text("SELECT batch_id FROM analytics_animal.pipeline_metadata_current WHERE source_dataset='VET_NOTIFICATION_CLINICAL'")).scalar_one()
+        current = conn.execute(text("SELECT batch_id FROM analytics_animal.pipeline_metadata_current WHERE source_dataset='VET_WEB_VERIFIED'")).scalar_one()
         assert conn.execute(text("SELECT count(*) FROM analytics_animal.fato_clinical WHERE batch_id='clinical-older'")).scalar_one() == 0
     assert current == "clinical-newer"
 
 
 def test_gold_clinica_invalid_batch_rolls_back_facts_and_metadata(postgres_engine):
     records = pd.DataFrame([
-        {"source_record_id": "rollback-a", "disease_code": "ESPORO", "species_code": 1, "sex_code": "F", "castration_code": 1, "age_band_code": 1, "breed_name": "SRD", "is_mixed_breed": True, "notification_date": datetime(2026, 1, 10).date(), "territory_basis": "ANIMAL_RESIDENCE_VERIFIED", "municipality_ibge": "3301009", "neighborhood_id": "N-1"},
+        {"source_record_id": "rollback-a", "disease_code": "ESPORO", "species_code": 1, "sex_code": "F", "castration_code": 1, "age_band_code": 1, "breed_name": "SRD", "is_mixed_breed": True, "notification_date": datetime(2026, 1, 10).date(), "territory_basis": "ANIMAL_RESIDENCE_VERIFIED", "notification_municipality_ibge": "3301009", "neighborhood_id": "N-1"},
     ])
     valid = aggregate_eligible(records)
     load_clinical_gold_to_postgres(postgres_engine, valid, "clinical-valid")
@@ -795,9 +795,9 @@ def test_gold_clinica_invalid_batch_rolls_back_facts_and_metadata(postgres_engin
         load_clinical_gold_to_postgres(postgres_engine, invalid, "clinical-invalid")
 
     with postgres_engine.connect() as conn:
-        current = conn.execute(text("SELECT batch_id, total_cases FROM analytics_animal.pipeline_metadata_current WHERE source_dataset='VET_NOTIFICATION_CLINICAL'")).one()
-        facts = conn.execute(text("SELECT batch_id, sum(cases_total) FROM analytics_animal.fato_clinical WHERE source_dataset='VET_NOTIFICATION_CLINICAL' GROUP BY batch_id ORDER BY batch_id")).all()
-        invalid_history = conn.execute(text("SELECT count(*) FROM analytics_animal.pipeline_metadata_history WHERE source_dataset='VET_NOTIFICATION_CLINICAL' AND batch_id='clinical-invalid'")).scalar_one()
+        current = conn.execute(text("SELECT batch_id, total_cases FROM analytics_animal.pipeline_metadata_current WHERE source_dataset='VET_WEB_VERIFIED'")).one()
+        facts = conn.execute(text("SELECT batch_id, sum(cases_total) FROM analytics_animal.fato_clinical WHERE source_dataset='VET_WEB_VERIFIED' GROUP BY batch_id ORDER BY batch_id")).all()
+        invalid_history = conn.execute(text("SELECT count(*) FROM analytics_animal.pipeline_metadata_history WHERE source_dataset='VET_WEB_VERIFIED' AND batch_id='clinical-invalid'")).scalar_one()
 
     assert tuple(current) == ("clinical-valid", 1)
     assert [tuple(row) for row in facts] == [("clinical-valid", 1)]
