@@ -30,7 +30,7 @@ services:
         condition: service_completed_successfully
 
   migrate:
-    image: ${NSS_DATABASE_IMAGE:-nss-database:002}
+    image: ${NSS_DATABASE_IMAGE:-nss-database:003}
     depends_on:
       db:
         condition: service_healthy
